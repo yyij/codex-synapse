@@ -58,10 +58,12 @@ function reply(response, status, body, type = 'application/json; charset=utf-8')
 export async function start(options = {}) {
   const root = await realpath(project);
   const mode = options.mode ?? 'demo';
-  if (!['demo', 'isolated'].includes(mode)) throw new Error('可用模式为 demo 和 isolated');
+  if (!['demo', 'isolated', 'desktop'].includes(mode)) throw new Error('可用模式为 demo、isolated 和 desktop');
   const directory = await projectDirectory(root, options.dataDirectory ?? '.synapse');
   const store = await openStore(join(directory, mode + '.json'));
-  const provider = mode === 'demo' ? demoProvider(store) : await isolatedProvider(root, store, options);
+  const provider = mode === 'demo' ? demoProvider(store) :
+    mode === 'isolated' ? await isolatedProvider(root, store, options) :
+    await (await import('./desktop.mjs')).desktopProvider(root, options);
   const refresh = async () => projectWorkspace(await provider.list(), store.read(), provider);
 
   async function route(request, url) {
@@ -75,14 +77,24 @@ export async function start(options = {}) {
     }
     if (!['POST', 'PATCH'].includes(method)) return undefined;
     const input = await jsonBody(request);
-    if (method === 'POST' && path === '/api/fork') return provider.fork(id(input.threadId), id(input.turnId));
-    if (method === 'POST' && path === '/api/create') return provider.create(string(input.name, 80), string(input.prompt, 14000));
+    if (method === 'POST' && path === '/api/fork') {
+      if (!provider.capabilities.fork) throw new ClientError('请在个人 Codex 内创建分支');
+      return provider.fork(id(input.threadId), id(input.turnId));
+    }
+    if (method === 'POST' && path === '/api/create') {
+      if (!provider.capabilities.create) throw new ClientError('此只读连接支持在 Codex 内创建会话');
+      return provider.create(string(input.name, 80), string(input.prompt, 14000));
+    }
     if (method === 'POST' && path === '/api/send') {
       const prompt = string(input.prompt, 14000);
       if (!prompt) throw new ClientError('请输入要发送的内容');
+      if (!provider.send) throw new ClientError('请在个人 Codex 内发送消息');
       return provider.send(id(input.threadId), prompt);
     }
-    if (method === 'POST' && path === '/api/archive') return provider.archive(id(input.threadId), input.archived === true);
+    if (method === 'POST' && path === '/api/archive') {
+      if (!provider.capabilities.archive) throw new ClientError('请在个人 Codex 内归档');
+      return provider.archive(id(input.threadId), input.archived === true);
+    }
     if (method === 'POST' && path === '/api/brief') {
       if (!Array.isArray(input.threadIds) || input.threadIds.length < 1 || input.threadIds.length > 8) {
         throw new ClientError('请选择 1 至 8 个会话');
@@ -163,7 +175,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const mode = process.argv[2] ?? 'demo';
   const port = process.argv[3] === undefined ? undefined : Number(process.argv[3]);
   try {
-    const launch = await start({ mode, port, model: process.env.SYNAPSE_MODEL, executable: process.env.SYNAPSE_CODEX });
+    const launch = await start({
+      mode, port, model: process.env.SYNAPSE_MODEL, executable: process.env.SYNAPSE_CODEX,
+      desktopHome: process.env.SYNAPSE_DESKTOP_HOME, workspaceDirectory: process.env.SYNAPSE_WORKSPACE
+    });
     console.log('Codex Synapse · ' + mode + ' · ' + launch.url);
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => launch.close());
   } catch (error) {

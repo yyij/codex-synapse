@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { projectDirectory } from './store.mjs';
 import { preview } from './projection.mjs';
+
+const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 
 export function codexEnvironment(home, temp) {
   const inherited = new Set([
@@ -14,9 +17,11 @@ export function codexEnvironment(home, temp) {
   };
 }
 
-export async function connectCodex({ root, home, temp, executable = 'codex', onEvent = () => {} }) {
+export async function connectCodex({ root, home, temp, executable = 'codex', onEvent = () => {}, onDiagnostic }) {
+  const env = codexEnvironment(home, temp);
+  if (onDiagnostic) env.RUST_LOG = 'codex_core=debug,codex_api=debug,codex_app_server=info';
   const child = spawn(executable, ['app-server', '--listen', 'stdio://'], {
-    cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: codexEnvironment(home, temp)
+    cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env
   });
   const pending = new Map();
   let lastId = 0;
@@ -31,7 +36,10 @@ export async function connectCodex({ root, home, temp, executable = 'codex', onE
     pending.clear();
   };
   child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (chunk) => { diagnostics = (diagnostics + chunk).slice(-2000); });
+  child.stderr.on('data', (chunk) => {
+    diagnostics = (diagnostics + chunk).slice(-2000);
+    onDiagnostic?.(chunk);
+  });
   child.on('error', rejectAll);
   child.stdin.on('error', rejectAll);
   child.on('exit', (code) => rejectAll(new Error('Codex App Server 已退出 (' + code + ') ' + diagnostics.trim())));
@@ -74,7 +82,7 @@ export async function connectCodex({ root, home, temp, executable = 'codex', onE
     write({ id, method, params });
   });
   try {
-    await request('initialize', { clientInfo: { name: 'codex_synapse', title: 'Codex Synapse', version: '0.1.0' } });
+    await request('initialize', { clientInfo: { name: 'codex_synapse', title: 'Codex Synapse', version } });
     write({ method: 'initialized' });
   } catch (error) {
     child.kill();
@@ -126,14 +134,14 @@ async function pages(rpc, method, params) {
   return data;
 }
 
-export async function isolatedProvider(root, store, { model, executable } = {}) {
+export async function isolatedProvider(root, store, { model, executable, runtimeDirectory = '.runtime', onDiagnostic } = {}) {
   const [home, temp] = await Promise.all([
-    projectDirectory(root, '.runtime/codex-home'),
-    projectDirectory(root, '.runtime/codex-tmp')
+    projectDirectory(root, runtimeDirectory + '/codex-home'),
+    projectDirectory(root, runtimeDirectory + '/codex-tmp')
   ]);
   const contexts = new Map();
   const rpc = await connectCodex({
-    root, home, temp, executable,
+    root, home, temp, executable, onDiagnostic,
     onEvent(method, data) {
       if (method === 'thread/tokenUsage/updated' && data?.threadId) {
         contexts.set(data.threadId, { usage: data.tokenUsage, time: Date.now() });

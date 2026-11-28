@@ -131,7 +131,8 @@ function renderGraph() {
     ' · ' + visible.size + ' 张卡片';
   $('graph-empty').hidden = visible.size > 0;
   $('graph-empty-message').textContent = query ? '试试其他关键词。' :
-    (workspace.mode === 'isolated' ? '这里显示项目隔离区中的会话。' : '新建一个会话，或打开已归档的会话。');
+    ({ isolated: '这里显示项目隔离区中的会话。', desktop: '该工作目录暂无可读取的已保存桌面会话。' }[workspace.mode] ??
+      '新建一个会话，或打开已归档的会话。');
   $('threads').innerHTML = activeThreads.filter((thread) => !query || nameMatches(thread) || thread.turns.some(turnMatches))
     .map((thread) => '<button class="thread-row ' + (thread.id === selectedThread ? 'active ' : '') +
       (thread.parent ? 'branch-row' : '') + '" data-thread="' + escape(thread.id) + '">' +
@@ -490,8 +491,9 @@ async function refresh({ quiet = false } = {}) {
   workspace = response;
   detailCache = undefined;
   const badge = $('mode-badge');
-  badge.textContent = workspace.mode === 'demo' ? '演示模式' : '项目隔离模式';
+  badge.textContent = { demo: '演示模式', isolated: '项目隔离模式', desktop: '桌面只读' }[workspace.mode];
   badge.classList.toggle('isolated', workspace.mode === 'isolated');
+  badge.classList.toggle('desktop', workspace.mode === 'desktop');
   $('new-chat').disabled = !workspace.capabilities.create;
   refreshGraph();
   if (!graph.byKey.has(selected)) {
@@ -500,6 +502,7 @@ async function refresh({ quiet = false } = {}) {
     selected = entry?.key;
     selectedThread = entry?.thread.id;
     renderGraph();
+    graphControl.readable(selected);
   }
   if (details) renderDetail();
   if (view === 'overview') renderOverview();
@@ -507,7 +510,17 @@ async function refresh({ quiet = false } = {}) {
 
 $('threads').onclick = (event) => {
   const id = event.target.closest('[data-thread]')?.dataset.thread;
-  if (id) selectNode(forThread(id), { center: true });
+  if (id) {
+    selectNode(forThread(id), { center: true });
+    graphControl.readable(selected);
+    $('map-page').classList.remove('mobile-sessions');
+    $('mobile-sessions').setAttribute('aria-expanded', 'false');
+  }
+};
+$('mobile-sessions').onclick = () => {
+  if (view !== 'map') showView('map');
+  const open = $('map-page').classList.toggle('mobile-sessions');
+  $('mobile-sessions').setAttribute('aria-expanded', String(open));
 };
 $('search').oninput = () => { if (workspace) renderGraph(); };
 $('show-archived').onchange = () => refresh().catch(reportError);
@@ -547,3 +560,9 @@ document.addEventListener('keydown', (event) => {
 });
 setDetails(details);
 refresh().catch(reportError);
+setInterval(() => {
+  if (workspace?.mode === 'desktop' && !document.hidden && !$('dialog').open &&
+      !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+    refresh({ quiet: true }).catch(reportError);
+  }
+}, 8000);

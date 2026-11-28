@@ -189,6 +189,12 @@ export function mountGraph(elements, callbacks) {
     fitOnRender = false;
     queue();
   }
+  function readable(key) {
+    if (viewport.clientWidth < 570 && scale < .76) {
+      scale = .88;
+      center(key);
+    }
+  }
   function center(key) {
     const item = graph.byKey.get(key);
     if (!item) return;
@@ -270,7 +276,7 @@ export function mountGraph(elements, callbacks) {
   });
   new ResizeObserver(() => { if (fitOnRender) fit(); queue(); }).observe(viewport);
   return {
-    fit, center, zoom,
+    fit, center, readable, zoom,
     select(key) { selected = key; queue(); },
     update(tree, keys) {
       if (tree !== graph) {
