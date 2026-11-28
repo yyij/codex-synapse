@@ -1,8 +1,8 @@
 import { createServer } from 'node:http';
-import { readFile, realpath } from 'node:fs/promises';
+import { access, readFile, realpath, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { demoProvider } from './demo.mjs';
 import { isolatedProvider } from './codex.mjs';
 import { createBrief, projectWorkspace } from './projection.mjs';
@@ -69,16 +69,43 @@ export async function start(options = {}) {
     mode === 'isolated' ? await isolatedProvider(root, store, options) :
     await (await import('./desktop.mjs')).desktopProvider(root, store, options);
   const manager = createManager(provider, store);
+  const pluginPath = join(root, '.agents/plugins/marketplace.json');
+  const pluginAvailable = await access(join(root, '.runtime/synapse-plugin/.codex-plugin/plugin.json')).then(() => true, () => false);
+  const pluginUrl = pluginAvailable
+    ? 'codex://plugins/codex-synapse-desktop?' + new URLSearchParams({ marketplacePath: pluginPath }) : null;
+  const launchId = options.launchId ?? null;
+  const launchToken = options.launchToken ?? null;
+  let closing;
+  function close() {
+    closing ??= (async () => {
+      await provider.close?.();
+      await new Promise((resolve) => server.close(resolve));
+    })();
+    return closing;
+  }
   const published = async () => {
     const threads = await provider.list();
     const managerId = store.read().manager?.threadId;
     return threads.filter((thread) => thread.id !== managerId);
   };
-  const refresh = async () => ({ ...projectWorkspace(await published(), store.read(), provider), version });
+  const refresh = async () => ({ ...projectWorkspace(await published(), store.read(), provider), version, workspacePath, pluginUrl });
 
   async function route(request, url) {
     const path = url.pathname;
     const method = request.method;
+    if (method === 'GET' && path === '/api/health') {
+      return { app: 'codex-synapse', version, mode, workspace: workspacePath, root, launchId };
+    }
+    if (method === 'POST' && path === '/api/launcher/stop') {
+      const token = request.headers['x-synapse-launch-token'];
+      if (!launchToken || typeof token !== 'string' || token.length !== launchToken.length ||
+          Buffer.byteLength(token) !== Buffer.byteLength(launchToken) ||
+          !timingSafeEqual(Buffer.from(token), Buffer.from(launchToken))) {
+        throw new ClientError('此服务由另一个终端管理');
+      }
+      setTimeout(() => close().catch(console.error), 20).unref();
+      return { ok: true };
+    }
     if (method === 'GET' && path === '/api/workspace') return refresh();
     if (method === 'GET' && path === '/api/manager') return manager.view();
     if (method === 'GET' && path === '/api/turn') {
@@ -119,6 +146,18 @@ export async function start(options = {}) {
       const state = store.read();
       const threads = (await published()).map((thread) => ({ ...thread, focus: state.focus[thread.id] }));
       return createBrief(provider, threads, [...new Set(input.threadIds.map(id))], string(input.question, 500), state.decisions);
+    }
+    if (method === 'POST' && path === '/api/handoffs') {
+      const text = string(input.text, 14000);
+      if (!text) throw new ClientError('请先填写交接稿');
+      const directory = await projectDirectory(root, (options.dataDirectory ?? '.synapse') + '/handoffs');
+      const file = join(directory, 'handoff-' + randomUUID() + '.md');
+      await writeFile(file, text + '\n', { flag: 'wx' });
+      const parameters = new URLSearchParams({
+        path: workspacePath,
+        prompt: '请先阅读这份 Synapse 交接稿：' + file + '\n然后列出已确认的决定、待核实项和建议的下一步。'
+      });
+      return { file, codexUrl: 'codex://threads/new?' + parameters };
     }
     if (method === 'POST' && path === '/api/decisions') {
       const text = string(input.text, 1000);
@@ -226,10 +265,7 @@ export async function start(options = {}) {
   }
   return {
     url: 'http://127.0.0.1:' + server.address().port,
-    close: async () => {
-      await provider.close?.();
-      await new Promise((resolve) => server.close(resolve));
-    }
+    close
   };
 }
 
@@ -239,7 +275,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   try {
     const launch = await start({
       mode, port, model: process.env.SYNAPSE_MODEL, executable: process.env.SYNAPSE_CODEX,
-      desktopHome: process.env.SYNAPSE_DESKTOP_HOME, workspaceDirectory: process.env.SYNAPSE_WORKSPACE
+      desktopHome: process.env.SYNAPSE_DESKTOP_HOME, workspaceDirectory: process.env.SYNAPSE_WORKSPACE,
+      launchId: process.env.SYNAPSE_LAUNCH_ID, launchToken: process.env.SYNAPSE_LAUNCH_TOKEN
     });
     console.log('Codex Synapse · ' + mode + ' · ' + launch.url);
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => launch.close());

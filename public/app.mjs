@@ -25,6 +25,7 @@ let toastTimer;
 let overviewQuestion = '';
 let brief;
 let briefText = '';
+let desktopHandoff;
 let activeRefresh;
 let managerOpen = false;
 let manager;
@@ -501,9 +502,11 @@ function showView(mode) {
 function renderOverview() {
   const { stats, decisions, threads } = workspace;
   $('overview-page').innerHTML = '<div class="overview-header"><div><h1>项目总览</h1>' +
-    '<p class="muted">检查会话进度、汇总分支，并整理可交接的材料。</p></div>' +
+    '<p class="muted">检查会话进度、汇总分支，并整理可交接的材料。</p></div><div class="overview-actions">' +
+    (workspace.pluginUrl?.startsWith('codex://plugins/codex-synapse-desktop?') ?
+      '<a class="button" href="' + escape(workspace.pluginUrl) + '">桌面插件 ↗</a>' : '') +
     '<button id="manager-toggle" class="button ' + (managerOpen ? 'subtle' : 'primary') +
-    '" aria-pressed="' + managerOpen + '">' + (managerOpen ? '关闭统筹对话' : '打开统筹对话') + '</button></div>' +
+    '" aria-pressed="' + managerOpen + '">' + (managerOpen ? '关闭统筹对话' : '打开统筹对话') + '</button></div></div>' +
     '<div class="stats"><button class="stat" data-stat="all">活跃会话<b>' + stats.threads + '</b></button>' +
     '<button class="stat" data-stat="branches">原生会话分支<b>' + stats.branches + '</b></button><button class="stat" data-stat="all">独立轮次<b>' +
     stats.turns + '</b></button></div><div class="overview-grid' + (managerOpen ? ' with-manager' : '') + '">' +
@@ -518,7 +521,11 @@ function renderOverview() {
     (brief ? '<label class="field">交接稿<textarea id="brief-text" style="min-height:245px" maxlength="14000">' + escape(briefText) +
       '</textarea></label><div>' + brief.sources.map((source, i) => '<button class="source-link" data-brief-source="' + i +
       '">' + escape(source.label) + '</button>').join(' · ') + '</div><div class="field-inline"><button class="button" id="copy-brief">复制交接稿</button>' +
-      (workspace.capabilities.send && workspace.capabilities.create ? '<button class="button subtle" id="handoff">带交接稿开新会话</button>' : '') + '</div>' : '') +
+      (workspace.capabilities.send && workspace.capabilities.create ? '<button class="button subtle" id="handoff">带交接稿开新会话</button>' : '') +
+      '<button class="button subtle" id="prepare-desktop-handoff">准备桌面交接</button></div>' +
+      (desktopHandoff?.source === briefText && desktopHandoff.codexUrl.startsWith('codex://threads/new?')
+        ? '<div class="desktop-handoff"><a class="button primary" id="open-desktop-handoff" href="' + escape(desktopHandoff.codexUrl) +
+          '">打开 Codex 草稿 ↗</a><p class="muted small">' + escape(desktopHandoff.file) + '</p></div>' : '') : '') +
     '</section><section class="overview-panel decision-panel"><h2>已确认的项目决定</h2><form id="decision-form" class="field">' +
     '<div class="field-inline"><input id="decision-text" maxlength="1000" placeholder="记录一项已确认的决定" required>' +
     '<button type="submit" class="button">记录</button></div></form><ul class="decision-list">' +
@@ -534,7 +541,13 @@ function renderOverview() {
     }
   };
   $('brief-question').oninput = (event) => { overviewQuestion = event.target.value; };
-  if ($('brief-text')) $('brief-text').oninput = (event) => { briefText = event.target.value; };
+  if ($('brief-text')) $('brief-text').oninput = (event) => {
+    briefText = event.target.value;
+    if (desktopHandoff && desktopHandoff.source !== briefText) {
+      desktopHandoff = undefined;
+      $('open-desktop-handoff')?.closest('.desktop-handoff')?.remove();
+    }
+  };
   $('build-brief').onclick = async (event) => {
     if (!selectedBriefThreads.size || selectedBriefThreads.size > 8) { notify('请选择 1 至 8 个会话'); return; }
     event.currentTarget.disabled = true;
@@ -549,6 +562,20 @@ function renderOverview() {
     }
   };
   if ($('copy-brief')) $('copy-brief').onclick = () => navigator.clipboard.writeText(briefText).then(() => notify('已复制交接稿')).catch(reportError);
+  if ($('prepare-desktop-handoff')) $('prepare-desktop-handoff').onclick = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    const source = briefText;
+    try {
+      desktopHandoff = { ...await api('/handoffs', { text: source }), source };
+      renderOverview();
+      $('open-desktop-handoff')?.focus();
+      notify('交接稿已保存到项目');
+    } catch (error) {
+      button.disabled = false;
+      reportError(error);
+    }
+  };
   if ($('handoff')) $('handoff').onclick = () => openNew(briefText);
   $('decision-form').onsubmit = async (event) => {
     event.preventDefault();
@@ -689,6 +716,11 @@ async function refresh({ quiet = false } = {}) {
   const badge = $('mode-badge');
   badge.textContent = { demo: '演示模式', isolated: '项目隔离模式', desktop: '桌面只读' }[workspace.mode];
   badge.title = 'Codex Synapse v' + workspace.version;
+  const projectLabel = $('project-label');
+  if (workspace.workspacePath) {
+    projectLabel.title = workspace.workspacePath;
+    projectLabel.textContent = workspace.workspacePath.split(/[\\/]/).filter(Boolean).at(-1);
+  }
   badge.classList.toggle('isolated', workspace.mode === 'isolated');
   badge.classList.toggle('desktop', workspace.mode === 'desktop');
   $('new-chat').disabled = !workspace.capabilities.create;
@@ -791,9 +823,15 @@ document.addEventListener('keydown', (event) => {
 });
 setDetails(details);
 refresh().catch(reportError);
-setInterval(() => {
+let lastDesktopCheck = 0;
+function refreshDesktop() {
   if (workspace?.mode === 'desktop' && !document.hidden && !$('dialog').open &&
-      !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+      !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) &&
+      Date.now() - lastDesktopCheck >= 900) {
+    lastDesktopCheck = Date.now();
     refresh({ quiet: true }).catch(reportError);
   }
-}, 8000);
+}
+setInterval(refreshDesktop, 8000);
+window.addEventListener('focus', refreshDesktop);
+document.addEventListener('visibilitychange', refreshDesktop);

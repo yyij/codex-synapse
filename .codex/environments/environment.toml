@@ -1,0 +1,20 @@
+version = 1
+name = "Codex Synapse"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "打开 Synapse 会话地图"
+icon = "run"
+command = "node scripts/launcher.mjs start --mode desktop --open"
+
+[[actions]]
+name = "打开 Synapse 演示"
+icon = "tool"
+command = "node scripts/launcher.mjs start --mode demo --open"
+
+[[actions]]
+name = "停止 Synapse 会话地图"
+icon = "tool"
+command = "node scripts/launcher.mjs stop --mode desktop"

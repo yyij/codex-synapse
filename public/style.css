@@ -166,6 +166,8 @@ pre.output { max-height: 270px; overflow: auto; white-space: pre-wrap; overflow-
 .overview-header { display: flex; align-items: end; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .overview-header h1 { font-size: 26px; }
 .overview-header p { margin-top: 7px; font-size: 13px; }
+.overview-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.overview-actions a { text-decoration: none; }
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 17px; }
 .stat { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 15px; color: var(--muted); font-size: 12px; text-align: left; }
 .stat:hover { border-color: #b9b0f5; }
@@ -173,6 +175,8 @@ pre.output { max-height: 270px; overflow: auto; white-space: pre-wrap; overflow-
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; gap: 14px; }
 .overview-panel { padding: 17px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); display: grid; gap: 13px; }
 .overview-panel h2 { font-size: 16px; }
+.desktop-handoff { background: #f5f7fe; padding: 8px; border-radius: 8px; display: grid; justify-items: start; gap: 5px; overflow-wrap: anywhere; }
+.desktop-handoff a { text-decoration: none; }
 .with-manager { grid-template-areas: "manager brief" "manager decisions"; grid-template-rows: auto 1fr; }
 .with-manager .manager-panel { grid-area: manager; }
 .with-manager .brief-panel { grid-area: brief; }

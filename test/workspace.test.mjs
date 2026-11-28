@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { start } from '../server/main.mjs';
-import { codexEnvironment, normalizeTurn } from '../server/codex.mjs';
+import { codexEnvironment, findCodex, normalizeTurn } from '../server/codex.mjs';
 import { buildGraph, nodeKey } from '../public/graph.mjs';
 import { removeFixture } from './scratch.mjs';
 
@@ -92,7 +92,7 @@ test('native item projection retains answers, bounded tools and compaction marke
 });
 
 test('installed App Server lists project-local sessions with model sending disabled', async (t) => {
-  if (spawnSync('codex', ['--version'], { windowsHide: true }).status !== 0) return t.skip('Codex CLI 未安装');
+  if (spawnSync(await findCodex(), ['--version'], { windowsHide: true }).status !== 0) return t.skip('Codex CLI 未安装');
   const dataDirectory = '.runtime/test-' + randomUUID();
   const app = await start({ port: 0, mode: 'isolated', dataDirectory, runtimeDirectory: dataDirectory });
   t.after(async () => { await app.close(); await removeFixture(dataDirectory); });

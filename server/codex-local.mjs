@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { codexEnvironment } from './codex.mjs';
+import { codexEnvironment, findCodex } from './codex.mjs';
 import { projectDirectory } from './store.mjs';
 
 const allowedId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -24,7 +24,7 @@ if (!selected) {
   const root = await realpath(fileURLToPath(new URL('..', import.meta.url)));
   const home = await projectDirectory(root, '.runtime/codex-home');
   const temp = await projectDirectory(root, '.runtime/codex-tmp');
-  const child = spawn(process.env.SYNAPSE_CODEX || 'codex', selected, {
+  const child = spawn(await findCodex(process.env.SYNAPSE_CODEX), selected, {
     stdio: 'inherit', env: codexEnvironment(home, temp), cwd: root
   });
   child.on('error', (error) => { console.error(error.message); process.exitCode = 1; });

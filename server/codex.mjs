@@ -1,13 +1,30 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { constants, createReadStream } from 'node:fs';
 import { copyFile, lstat, readFile, rename, stat, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 import { projectDirectory } from './store.mjs';
 import { preview } from './projection.mjs';
 
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+const runFile = promisify(execFile);
+
+export async function findCodex(executable) {
+  if (executable) return executable;
+  if (process.platform !== 'win32') return 'codex';
+  try {
+    const { stdout } = await runFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(); $pkg=Get-AppxPackage -Name 'OpenAI.Codex' | Sort-Object Version -Descending | Select-Object -First 1; if ($pkg) { Join-Path $pkg.InstallLocation 'app/resources/codex.exe' }"
+    ], { windowsHide: true, timeout: 4500 });
+    const installed = stdout.trim();
+    if (installed) return installed;
+  } catch {
+    // Allow standalone CLI installs to resolve through PATH.
+  }
+  return 'codex';
+}
 
 async function prefixHash(path, count) {
   const hash = createHash('sha256');
@@ -50,10 +67,10 @@ export function codexEnvironment(home, temp) {
   };
 }
 
-export async function connectCodex({ root, home, temp, executable = 'codex', onEvent = () => {}, onDiagnostic, experimental = false }) {
+export async function connectCodex({ root, home, temp, executable, onEvent = () => {}, onDiagnostic, experimental = false }) {
   const env = codexEnvironment(home, temp);
   if (onDiagnostic) env.RUST_LOG = 'warn,codex_core=debug,codex_api=trace';
-  const child = spawn(executable, ['app-server', '--listen', 'stdio://', '-c', 'cli_auth_credentials_store="file"'], {
+  const child = spawn(await findCodex(executable), ['app-server', '--listen', 'stdio://', '-c', 'cli_auth_credentials_store="file"'], {
     cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env
   });
   const pending = new Map();

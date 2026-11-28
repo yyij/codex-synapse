@@ -2,6 +2,20 @@
 
 本地 Codex 会话地图。按轮次阅读历史，在画布上查看分叉、整理分支重点并制作交接稿。
 
+## 从 Codex 打开
+
+在 ChatGPT 桌面应用的 Codex 模式中打开本项目，选择本地环境 **Codex Synapse**，然后从顶部操作运行 **打开 Synapse 会话地图**。也可以在本项目的 Codex 对话中输入 `$synapse-map 打开会话地图`。
+
+普通 PowerShell 使用同一个启动器：
+
+```powershell
+node scripts/launcher.mjs start --mode desktop --open
+node scripts/launcher.mjs status --mode desktop
+node scripts/launcher.mjs stop --mode desktop
+```
+
+启动器复用相同工作区的服务。桌面模式默认使用 4317，演示模式使用 4318，隔离模式使用 4319。要查看其他工作区，可在启动时加 `--workspace <绝对目录>`，必要时再指定 `--port <端口>`。Work 中的可选插件入口、Windows 配置清单和回退方法见[桌面接入指南](docs/desktop-integration.md)。
+
 ## 启动
 
 需要 Node.js 22.19 或更高版本。Windows 下在项目目录执行：
@@ -29,6 +43,7 @@ node server/main.mjs isolated
 - 轮次和工具详情按需读取。分支有独立的重点预设及补充记录。
 - 项目总览和单独的统筹对话，支持统计、跨分支汇总、可采纳的分组建议、带来源的决定和可编辑交接稿。
 - 对所选回复片段进行显式跨分支引用。在详情面板可以复制隔离 Codex CLI 恢复命令。
+- 可将已编辑的交接稿保存到项目，再打开预填的 Codex 桌面草稿。
 - 项目隔离模式与桌面会话只读模式。详见回退指南。
 
 ## 验证

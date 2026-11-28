@@ -1,0 +1,12 @@
+{
+  "name": "synapse-local",
+  "interface": { "displayName": "Synapse 本地插件" },
+  "plugins": [
+    {
+      "name": "codex-synapse-desktop",
+      "source": { "source": "local", "path": "./.runtime/synapse-plugin" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

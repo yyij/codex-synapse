@@ -123,6 +123,13 @@ try {
   await input('#brief-question', '比较会话历史和性能');
   await click('#build-brief');
   await wait('document.querySelector("#brief-text")?.value.includes("比较会话历史和性能")');
+  await click('#prepare-desktop-handoff');
+  const draftLink = await wait('document.querySelector("#open-desktop-handoff")?.getAttribute("href")');
+  const draft = new URL(draftLink);
+  assert.equal(draft.protocol, 'codex:');
+  assert.equal(draft.pathname, '/new');
+  assert.match(draft.searchParams.get('prompt'), /handoff-[a-f0-9-]+\.md/);
+  assert.doesNotMatch(draft.searchParams.get('prompt'), /比较会话历史和性能/);
   await screenshot('overview-desktop');
   await click('#manager-toggle');
   await input('#manager-message', '对照选中路线的最近结论');

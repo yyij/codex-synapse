@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { start } from '../server/main.mjs';
+import { findCodex } from '../server/codex.mjs';
 import { removeFixture } from './scratch.mjs';
 
 function fixtureModel() {
@@ -51,7 +52,7 @@ function fixtureModel() {
 }
 
 test('real App Server creates and forks completed turns against a local model fixture', { timeout: 45000 }, async (t) => {
-  if (spawnSync('codex', ['--version'], { windowsHide: true }).status !== 0) return t.skip('Codex CLI 未安装');
+  if (spawnSync(await findCodex(), ['--version'], { windowsHide: true }).status !== 0) return t.skip('Codex CLI 未安装');
   const mock = fixtureModel();
   await new Promise((resolve) => mock.server.listen(0, '127.0.0.1', resolve));
   t.after(() => { mock.server.closeAllConnections(); return new Promise((done) => mock.server.close(done)); });
