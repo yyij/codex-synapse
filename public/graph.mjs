@@ -170,6 +170,7 @@ export function mountGraph(elements, callbacks) {
     offset = { x: atX - (atX - offset.x) * ratio, y: atY - (atY - offset.y) * ratio };
     scale = target;
     queue();
+    callbacks.viewChanged();
   };
   function fit() {
     const items = graph.nodes.filter((node) => visible.has(node.key));
@@ -188,6 +189,7 @@ export function mountGraph(elements, callbacks) {
     };
     fitOnRender = false;
     queue();
+    callbacks.viewChanged();
   }
   function readable(key) {
     if (viewport.clientWidth < 570 && scale < .76) {
@@ -203,6 +205,7 @@ export function mountGraph(elements, callbacks) {
       y: viewport.clientHeight / 2 - (item.y + HEIGHT / 2) * scale
     };
     queue();
+    callbacks.viewChanged();
   }
   viewport.addEventListener('click', (event) => {
     if (skipClick) return;
@@ -240,6 +243,7 @@ export function mountGraph(elements, callbacks) {
       setTimeout(() => { skipClick = false; }, 0);
       if (drag.node && event.type === 'pointerup') callbacks.move(drag.node);
       if (drag.node && event.type !== 'pointerup') Object.assign(drag.node, drag.original);
+      if (!drag.node) callbacks.viewChanged();
     }
     drag = null;
     viewport.classList.remove('dragging');
@@ -259,6 +263,7 @@ export function mountGraph(elements, callbacks) {
       offset.x -= (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * factor;
       offset.y -= (event.shiftKey ? 0 : event.deltaY) * factor;
       queue();
+      callbacks.viewChanged();
     }
   }, { passive: false });
   viewport.addEventListener('keydown', (event) => {
@@ -273,10 +278,18 @@ export function mountGraph(elements, callbacks) {
     else return;
     event.preventDefault();
     queue();
+    callbacks.viewChanged();
   });
   new ResizeObserver(() => { if (fitOnRender) fit(); queue(); }).observe(viewport);
   return {
     fit, center, readable, zoom,
+    getCamera() { return { ...offset, scale }; },
+    restoreCamera(camera) {
+      scale = camera.scale;
+      offset = { x: camera.x, y: camera.y };
+      fitOnRender = false;
+      queue();
+    },
     select(key) { selected = key; queue(); },
     update(tree, keys) {
       if (tree !== graph) {

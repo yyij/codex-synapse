@@ -7,6 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { start } from '../server/main.mjs';
+import { initialState } from '../server/store.mjs';
+import { removeFixture } from './scratch.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const output = resolve(root, '.runtime/qa');
@@ -33,13 +35,16 @@ async function until(check, error) {
 
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(join(output, 'browser-'));
-const app = await start({ port: 0, dataDirectory: '.runtime/qa/data-' + randomUUID() });
+const dataDirectory = '.runtime/qa/data-' + randomUUID();
+const app = await start({ port: 0, dataDirectory });
 const browser = spawn(executable, [
   '--headless=new', '--disable-gpu', '--no-first-run', '--disable-default-apps', '--disable-background-networking',
   '--disable-crash-reporter', '--disable-sync', '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
   '--user-data-dir=' + profile, 'about:blank'
 ], { windowsHide: true, stdio: 'ignore', env: { ...process.env, TEMP: profile, TMP: profile, TMPDIR: profile } });
 let socket;
+let large;
+let largeDirectory;
 try {
   const port = await until(() => readFile(join(profile, 'DevToolsActivePort'), 'utf8')
     .then((value) => value.split(/\r?\n/)[0], () => false), 'Chromium 启动失败');
@@ -94,10 +99,16 @@ try {
   await click('#zoom-in');
   await wait('document.querySelector("#zoom-value").value !== ' + JSON.stringify(beforeZoom));
   await click('#center-graph');
+  await click('#workspace-settings');
+  await input('#dialog textarea', '验证已确认的接口\n列出下一步');
+  await click('#dialog [type="submit"]');
+  await wait('!document.querySelector("#dialog").open');
   await click('[data-action="fork"]');
   await click('#dialog [type="submit"]');
   await wait('document.querySelector(".thread-row.active").innerText.includes("分支") && !document.querySelector("#dialog").open');
   await click('[data-action="send"]');
+  await click('[data-shortcut="0"]');
+  assert.equal(await evaluate('document.querySelector("#dialog textarea").value'), '验证已确认的接口');
   await input('#dialog textarea', '用低消耗模拟数据验证分支体验');
   await click('#dialog [type="submit"]');
   await wait('document.querySelector(".detail-head h2")?.innerText === "用低消耗模拟数据验证分支体验"');
@@ -113,21 +124,85 @@ try {
   await click('#build-brief');
   await wait('document.querySelector("#brief-text")?.value.includes("比较会话历史和性能")');
   await screenshot('overview-desktop');
+  await click('#manager-toggle');
+  await input('#manager-message', '对照选中路线的最近结论');
+  await click('#manager-form [type="submit"]');
+  await wait('document.querySelector(".manager-exchange .manager-reply")?.innerText.includes("对照选中路线的最近结论")');
+  await screenshot('manager-desktop');
+  await evaluate('(() => { const el = document.querySelector("#manager-task"); el.value = "organize"; el.dispatchEvent(new Event("change")); })()');
+  await input('#manager-message', '建议如何整理这两条会话');
+  await click('#manager-form [type="submit"]');
+  await wait('!!document.querySelector("[data-apply-group]")');
+  await click('[data-apply-group]');
+  await input('#dialog input[name="name"]', '画布实现小组');
+  await click('#dialog [type="submit"]');
+  await wait('!document.querySelector("#dialog").open');
+  await click('#map-tab');
+  await wait('document.querySelector(".sidebar-group header")?.innerText.includes("画布实现小组")');
+  await click('#overview-tab');
+  await click('[data-stat="branches"]');
+  await wait('document.querySelector("#map-subtitle").innerText.includes("仅显示分支会话")');
+  assert.equal(await evaluate('!!document.querySelector("[data-thread=\'demo-main\']")'), false);
+  await click('#all-scope');
+  await click('#overview-tab');
+  await click('[data-manager-draft]');
   await click('#handoff');
   await input('#dialog input[name="name"]', '浏览器交接验证');
   await click('#dialog [type="submit"]');
   await wait('document.querySelector(".thread-row.active")?.innerText.includes("浏览器交接验证") && !document.querySelector("#dialog").open');
+  await click('[data-thread="demo-main"]');
+  await wait('document.querySelector("#response-text")?.firstChild');
+  await evaluate('(() => { const node = document.querySelector("#response-text").firstChild; const r = document.createRange(); r.setStart(node, 0); r.setEnd(node, 8); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); })()');
+  await click('[data-action="quote"]');
+  await evaluate('document.querySelector("#dialog select").value = "demo-perf"');
+  await click('#dialog [type="submit"]');
+  await wait('document.querySelector(".thread-row.active")?.innerText.includes("性能与大图") && !document.querySelector("#dialog").open');
+  assert.match(await evaluate('document.querySelector(".detail-head h2").textContent'), /引用「会话地图设计」第 4 轮/);
+  await click('#focus-scope');
+  await wait('fetch("/api/workspace").then(r=>r.json()).then(v=>v.preferences.scope === "focus")');
+  await command('Page.reload');
+  await wait('document.querySelector("#focus-scope")?.getAttribute("aria-pressed") === "true" && !!document.querySelector(".map-card")');
+  await click('#all-scope');
   await click('#center-graph');
   await command('Emulation.setDeviceMetricsOverride', { width: 440, height: 900, deviceScaleFactor: 1, mobile: true });
+  await click('#mobile-sessions');
+  await click('[data-thread="demo-main"]');
   await click('#toggle-details');
-  await click('#center-graph');
   await delay(150);
   assert.ok(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'));
+  assert.ok(await evaluate('parseInt(document.querySelector("#zoom-value").value) >= 76'));
   await screenshot('map-mobile');
+
+  largeDirectory = '.runtime/qa/large-' + randomUUID();
+  await mkdir(resolve(root, largeDirectory));
+  const dense = {
+    id: 'large-map', name: '长历史验证', source: 'demo', updated: Date.now(), cwd: root,
+    turns: Array.from({ length: 825 }, (_, index) => ({
+      id: 'large-' + index, prompt: '压力测试 ' + index, answer: ('长历史压力测试和工具输出 ' + index + '\n').repeat(index === 817 ? 500 : 13),
+      tools: [], status: 'completed', time: Date.now()
+    }))
+  };
+  await writeFile(join(root, largeDirectory, 'demo.json'), JSON.stringify({ ...initialState(), demoThreads: [dense] }));
+  large = await start({ port: 0, dataDirectory: largeDirectory });
+  await command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  const began = Date.now();
+  await command('Page.navigate', { url: large.url });
+  await wait('document.querySelector("#map-subtitle")?.innerText.includes("825 张卡片") && !!document.querySelector(".map-card")');
+  const firstPaint = Date.now() - began;
+  assert.ok(await evaluate('document.querySelectorAll(".map-card").length < 40'), '限制屏幕外节点挂载');
+  await input('#search', '压力测试 817');
+  await wait('!!document.querySelector("[data-key=\'large-map:large-817\']")');
+  await click('[data-key="large-map:large-817"]');
+  await wait('document.querySelector("#response-text")?.textContent.length > 5000');
+  console.log('825 轮地图首次卡片可见 ' + firstPaint + 'ms。搜索、定位和完整回复读取通过。');
   assert.deepEqual(browserErrors, []);
   console.log('Chromium 验证通过。截图：' + output);
 } finally {
   socket?.close();
   browser.kill();
+  await large?.close();
   await app.close();
+  if (largeDirectory) await removeFixture(largeDirectory);
+  await removeFixture(dataDirectory);
+  await removeFixture(profile);
 }

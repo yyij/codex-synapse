@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { start } from '../server/main.mjs';
 import { codexEnvironment, normalizeTurn } from '../server/codex.mjs';
 import { buildGraph, nodeKey } from '../public/graph.mjs';
+import { removeFixture } from './scratch.mjs';
 
 function client(app) {
   return async (path, body, method = 'POST') => {
@@ -20,7 +21,7 @@ function client(app) {
 test('native-style lineage, context and handoff survive reload', async (t) => {
   const dataDirectory = '.runtime/test-' + randomUUID();
   let app = await start({ port: 0, dataDirectory });
-  t.after(() => app?.close());
+  t.after(async () => { await app?.close(); await removeFixture(dataDirectory); });
   let api = client(app);
   const initial = await api('/workspace');
   assert.deepEqual(initial.stats, { threads: 3, branches: 2, turns: 7 });
@@ -35,9 +36,17 @@ test('native-style lineage, context and handoff survive reload', async (t) => {
   await api('/decisions', { text: '只在项目内写入', source: { threadId: 'demo-main', turnId: 's2' } });
   const brief = await api('/brief', { threadIds: [branch.id, 'demo-perf'], question: '比较实现进展' });
   assert.match(brief.text, /Windows 响应延迟复现条件/);
+  assert.match(brief.text, /故障排查/);
   assert.match(brief.text, /只在项目内写入/);
   assert.equal(brief.sources.length, 2);
   const handoff = await api('/create', { name: '交接会话', prompt: brief.text });
+  const organized = await api('/manager', { task: 'organize', threadIds: [branch.id, 'demo-perf'], prompt: '按分支整理' });
+  assert.match(organized.entries[0].reply, /会话地图设计/);
+  assert.ok(organized.entries[0].sources.some((entry) => entry.threadId === branch.id));
+  const groups = await api('/groups', { ...organized.entries[0].groups[0], name: '核心实现' });
+  assert.equal(groups[0].name, '核心实现');
+  const stats = await api('/manager', { task: 'stats', threadIds: [], prompt: '查看统计' });
+  assert.match(stats.entries.at(-1).reply, /会话分支 3/);
   const graphData = await api('/workspace');
   const graph = buildGraph(graphData.threads, graphData.layout);
   assert.ok(graph.edges.some((edge) => edge.from === 'demo-main:s2' && edge.to === nodeKey(branch.id, newTurn.turnId) && edge.kind === 'branch'));
@@ -52,6 +61,9 @@ test('native-style lineage, context and handoff survive reload', async (t) => {
   assert.equal(reloaded.threads.find((thread) => thread.id === handoff.id).archived, true);
   assert.deepEqual(reloaded.threads.find((thread) => thread.id === branch.id).focus, focus);
   assert.equal(reloaded.decisions[0].source.turnId, 's2');
+  assert.equal((await api('/manager')).entries.length, 2);
+  assert.equal(reloaded.groups[0].id, groups[0].id);
+  assert.deepEqual(await api('/groups/remove', { id: groups[0].id }, 'PATCH'), []);
   const forged = await fetch(app.url + '/api/fork', {
     method: 'POST', headers: { origin: 'http://somewhere.invalid', 'content-type': 'application/json' }, body: '{}'
   });
@@ -81,8 +93,9 @@ test('native item projection retains answers, bounded tools and compaction marke
 
 test('installed App Server lists project-local sessions with model sending disabled', async (t) => {
   if (spawnSync('codex', ['--version'], { windowsHide: true }).status !== 0) return t.skip('Codex CLI 未安装');
-  const app = await start({ port: 0, mode: 'isolated', dataDirectory: '.runtime/test-' + randomUUID() });
-  t.after(() => app.close());
+  const dataDirectory = '.runtime/test-' + randomUUID();
+  const app = await start({ port: 0, mode: 'isolated', dataDirectory, runtimeDirectory: dataDirectory });
+  t.after(async () => { await app.close(); await removeFixture(dataDirectory); });
   const api = client(app);
   const initial = await api('/workspace');
   assert.equal(initial.mode, 'isolated');

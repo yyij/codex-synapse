@@ -2,13 +2,15 @@ import { createServer } from 'node:http';
 import { readFile, realpath } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { demoProvider } from './demo.mjs';
 import { isolatedProvider } from './codex.mjs';
 import { createBrief, projectWorkspace } from './projection.mjs';
 import { openStore, projectDirectory } from './store.mjs';
+import { createManager } from './manager.mjs';
 
 const project = fileURLToPath(new URL('..', import.meta.url));
+const { version } = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
 const publicDir = join(project, 'public');
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -60,16 +62,25 @@ export async function start(options = {}) {
   const mode = options.mode ?? 'demo';
   if (!['demo', 'isolated', 'desktop'].includes(mode)) throw new Error('可用模式为 demo、isolated 和 desktop');
   const directory = await projectDirectory(root, options.dataDirectory ?? '.synapse');
-  const store = await openStore(join(directory, mode + '.json'));
+  const workspacePath = mode === 'desktop' && options.workspaceDirectory ? await realpath(options.workspaceDirectory) : root;
+  const alternate = workspacePath === root ? '' : '-' + createHash('sha256').update(workspacePath).digest('hex').slice(0, 12);
+  const store = await openStore(join(directory, mode + alternate + '.json'));
   const provider = mode === 'demo' ? demoProvider(store) :
     mode === 'isolated' ? await isolatedProvider(root, store, options) :
     await (await import('./desktop.mjs')).desktopProvider(root, store, options);
-  const refresh = async () => projectWorkspace(await provider.list(), store.read(), provider);
+  const manager = createManager(provider, store);
+  const published = async () => {
+    const threads = await provider.list();
+    const managerId = store.read().manager?.threadId;
+    return threads.filter((thread) => thread.id !== managerId);
+  };
+  const refresh = async () => ({ ...projectWorkspace(await published(), store.read(), provider), version });
 
   async function route(request, url) {
     const path = url.pathname;
     const method = request.method;
     if (method === 'GET' && path === '/api/workspace') return refresh();
+    if (method === 'GET' && path === '/api/manager') return manager.view();
     if (method === 'GET' && path === '/api/turn') {
       const detail = await provider.detail(id(url.searchParams.get('thread')), id(url.searchParams.get('turn')));
       if (!detail) throw new ClientError('找不到该轮次');
@@ -77,6 +88,12 @@ export async function start(options = {}) {
     }
     if (!['POST', 'PATCH'].includes(method)) return undefined;
     const input = await jsonBody(request);
+    if (method === 'POST' && path === '/api/manager') {
+      if (!Array.isArray(input.threadIds) || input.threadIds.length > 8) throw new ClientError('最多可选择 8 个会话');
+      const prompt = string(input.prompt, 1500);
+      if (!prompt) throw new ClientError('请输入统筹对话的问题');
+      return manager.ask({ task: input.task, prompt, selectedIds: [...new Set(input.threadIds.map(id))] });
+    }
     if (method === 'POST' && path === '/api/fork') {
       if (!provider.capabilities.fork) throw new ClientError('请在个人 Codex 内创建分支');
       return provider.fork(id(input.threadId), id(input.turnId));
@@ -100,7 +117,7 @@ export async function start(options = {}) {
         throw new ClientError('请选择 1 至 8 个会话');
       }
       const state = store.read();
-      const threads = (await provider.list()).map((thread) => ({ ...thread, focus: state.focus[thread.id] }));
+      const threads = (await published()).map((thread) => ({ ...thread, focus: state.focus[thread.id] }));
       return createBrief(provider, threads, [...new Set(input.threadIds.map(id))], string(input.question, 500), state.decisions);
     }
     if (method === 'POST' && path === '/api/decisions') {
@@ -113,6 +130,32 @@ export async function start(options = {}) {
         return decision;
       });
     }
+    if (method === 'POST' && path === '/api/groups') {
+      const name = string(input.name, 90);
+      if (!name || !Array.isArray(input.threadIds) || !input.threadIds.length || input.threadIds.length > 80) {
+        throw new ClientError('请输入分组名称并选择对应会话');
+      }
+      const ids = [...new Set(input.threadIds.map(id))];
+      const known = new Set((await published()).map((thread) => thread.id));
+      if (ids.some((id) => !known.has(id))) throw new ClientError('该分组含有当前工作区不存在的会话');
+      return store.change((state) => {
+        const old = state.groups ?? [];
+        const existing = old.find((group) => group.name === name);
+        const placed = { id: existing?.id ?? randomUUID(), name, threadIds: [...new Set([...(existing?.threadIds ?? []), ...ids])] };
+        state.groups = old.filter((group) => group.id !== placed.id)
+          .map((group) => ({ ...group, threadIds: group.threadIds.filter((item) => !ids.includes(item)) }))
+          .filter((group) => group.threadIds.length);
+        state.groups.push(placed);
+        return state.groups;
+      });
+    }
+    if (method === 'PATCH' && path === '/api/groups/remove') {
+      const key = id(input.id);
+      return store.change((state) => {
+        state.groups = (state.groups ?? []).filter((group) => group.id !== key);
+        return state.groups;
+      });
+    }
     if (method === 'PATCH' && path === '/api/layout') {
       const key = id(input.key);
       if (!point(input.x) || !point(input.y)) throw new ClientError('画布坐标无效');
@@ -120,6 +163,25 @@ export async function start(options = {}) {
     }
     if (method === 'PATCH' && path === '/api/layout/reset') {
       return store.change((state) => { state.layout = {}; return { ok: true }; });
+    }
+    if (method === 'PATCH' && path === '/api/preferences') {
+      const camera = input.camera;
+      if (!camera || !point(camera.x) || !point(camera.y) || camera.scale < .22 || camera.scale > 2.5 ||
+          !Number.isFinite(camera.scale) || !Array.isArray(input.folded) || input.folded.length > 2000) {
+        throw new ClientError('画布视图无效');
+      }
+      const preferences = {
+        selected: input.selected ? id(input.selected) : null,
+        folded: [...new Set(input.folded.map(id))],
+        scope: input.scope === 'focus' ? 'focus' : 'all',
+        camera: { x: camera.x, y: camera.y, scale: camera.scale }
+      };
+      return store.change((state) => { state.preferences = preferences; return preferences; });
+    }
+    if (method === 'PATCH' && path === '/api/shortcuts') {
+      if (!Array.isArray(input.values) || input.values.length > 8) throw new ClientError('最多可以保存 8 个快捷追问词');
+      const values = [...new Set(input.values.map((value) => string(value, 80)).filter(Boolean))];
+      return store.change((state) => { state.shortcuts = values; return values; });
     }
     if (method === 'PATCH' && path === '/api/focus') {
       const key = id(input.threadId);
@@ -159,7 +221,7 @@ export async function start(options = {}) {
   try {
     await new Promise((resolve, reject) => server.once('error', reject).listen(options.port ?? 4317, '127.0.0.1', resolve));
   } catch (error) {
-    provider.close?.();
+    await provider.close?.();
     throw error;
   }
   return {

@@ -5,11 +5,12 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { start } from '../server/main.mjs';
+import { removeFixture } from './scratch.mjs';
 
 test('desktop mode reads a scoped WAL snapshot, opens native links, and keeps source bytes intact', async (t) => {
   const fixture = resolve('.runtime', 'desktop-source-' + randomUUID());
   const cwd = resolve('.');
-  await mkdir(fixture);
+  await mkdir(fixture, { recursive: true });
   const stateFile = join(fixture, 'state_5.sqlite');
   const historyFile = join(fixture, 'thread_history_1.sqlite');
   const state = new DatabaseSync(stateFile);
@@ -37,8 +38,9 @@ test('desktop mode reads a scoped WAL snapshot, opens native links, and keeps so
     stateFile + '-shm', historyFile + '-shm']
     .map(async (file) => createHash('sha256').update(await readFile(file)).digest('hex')));
   const before = await fingerprint();
-  const app = await start({ port: 0, mode: 'desktop', desktopHome: fixture, dataDirectory: '.runtime/test-' + randomUUID() });
-  t.after(() => app.close());
+  const dataDirectory = '.runtime/test-' + randomUUID();
+  const app = await start({ port: 0, mode: 'desktop', desktopHome: fixture, dataDirectory });
+  t.after(async () => { await app.close(); await removeFixture(dataDirectory); await removeFixture(fixture); });
   const workspace = await fetch(app.url + '/api/workspace').then((response) => response.json());
   assert.equal(workspace.threads.length, 1, JSON.stringify(workspace));
   assert.equal(workspace.threads[0].desktopUrl, 'codex://threads/' + id);

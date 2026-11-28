@@ -3,7 +3,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 export const initialState = () => ({
-  schema: 1, layout: {}, anchors: {}, focus: {}, decisions: [], demoThreads: null, preferences: {}
+  schema: 1, layout: {}, anchors: {}, focus: {}, decisions: [], groups: [], demoThreads: null, preferences: {}
 });
 
 export async function projectDirectory(root, fragment) {

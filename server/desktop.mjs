@@ -232,9 +232,9 @@ export async function desktopProvider(root, store, options = {}) {
     mode: 'desktop',
     capabilities: { fork: true, archive: true, create: false, send: Boolean(options.model), desktop: true, isolatedFork: true },
     list: lists,
-    close: async () => { if (enginePromise) (await enginePromise.catch(() => null))?.close(); },
+    close: async () => { if (enginePromise) await (await enginePromise.catch(() => null))?.close(); },
     async detail(threadId, turnId) {
-      if (isFork(threadId)) return (await engine()).detail(threadId, turnId);
+      if (isFork(threadId) || store.read().manager?.threadId === threadId) return (await engine()).detail(threadId, turnId);
       const thread = (await desktopList()).find((entry) => entry.id === threadId);
       const turn = thread?.turns.find((entry) => entry.id === turnId);
       if (!turn) return undefined;
@@ -288,8 +288,14 @@ export async function desktopProvider(root, store, options = {}) {
       return operation;
     },
     async send(threadId, prompt) {
-      if (!isFork(threadId)) throw new Error('请在 Codex 中继续个人会话');
+      if (!isFork(threadId) && store.read().manager?.threadId !== threadId) throw new Error('请在 Codex 中继续个人会话');
       return (await engine()).send(threadId, prompt);
+    },
+    async createManager() {
+      return (await engine()).createManager();
+    },
+    async turnState(threadId, turnId) {
+      return (await engine()).turnState(threadId, turnId);
     },
     async archive(threadId, archived) {
       if (!isFork(threadId)) throw new Error('请在 Codex 中归档个人会话');

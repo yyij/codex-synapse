@@ -67,6 +67,10 @@ h1, h2, h3, p { margin: 0; }
 .search:focus-within { outline: 2px solid #b8b0fb; }
 kbd { font: 10px ui-monospace, Consolas, monospace; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--soft); background: #fff; }
 .thread-list { padding: 5px 10px 12px; overflow-y: auto; flex: 1; }
+.sidebar-group { margin-bottom: 9px; }
+.sidebar-group header { display: flex; justify-content: space-between; align-items: center; gap: 4px; padding: 5px 4px; color: var(--muted); font-size: 10px; }
+.sidebar-group header span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 700; }
+.sidebar-group header button { white-space: nowrap; font-size: 10px; }
 .thread-row { width: 100%; display: flex; align-items: center; padding: 9px 9px; gap: 8px; border: 1px solid transparent; background: transparent; text-align: left; border-radius: 9px; min-width: 0; }
 .thread-row + .thread-row { margin-top: 3px; }
 .thread-row:hover { background: #f6f7fe; }
@@ -163,11 +167,25 @@ pre.output { max-height: 270px; overflow: auto; white-space: pre-wrap; overflow-
 .overview-header h1 { font-size: 26px; }
 .overview-header p { margin-top: 7px; font-size: 13px; }
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 17px; }
-.stat { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 15px; color: var(--muted); font-size: 12px; }
+.stat { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 15px; color: var(--muted); font-size: 12px; text-align: left; }
+.stat:hover { border-color: #b9b0f5; }
 .stat b { display: block; color: var(--ink); font-size: 23px; margin-top: 7px; font-variant-numeric: tabular-nums; }
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); align-items: start; gap: 14px; }
 .overview-panel { padding: 17px; background: #fff; border: 1px solid var(--line); border-radius: var(--radius); display: grid; gap: 13px; }
 .overview-panel h2 { font-size: 16px; }
+.with-manager { grid-template-areas: "manager brief" "manager decisions"; grid-template-rows: auto 1fr; }
+.with-manager .manager-panel { grid-area: manager; }
+.with-manager .brief-panel { grid-area: brief; }
+.with-manager .decision-panel { grid-area: decisions; }
+.manager-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.manager-history { overflow: auto; max-height: 430px; display: grid; gap: 9px; }
+.manager-exchange { border: 1px solid var(--line); border-radius: 9px; padding: 12px; display: grid; gap: 8px; }
+.manager-exchange header { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+.manager-question { padding: 7px 9px; background: #f5f4ff; border-radius: 6px; color: var(--ink); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.manager-reply { white-space: pre-wrap; overflow-wrap: anywhere; color: #36445f; font-size: 13px; line-height: 1.6; }
+.manager-sources { display: flex; flex-wrap: wrap; gap: 10px; }
+.manager-form { display: grid; grid-template-columns: 117px minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+.manager-form textarea { min-height: 48px; }
 .selection-list { display: grid; gap: 6px; max-height: 210px; overflow: auto; }
 .selection-list .check { background: #f7f8fd; border-radius: 8px; padding: 6px; font-size: 12px; }
 .selection-list .check span { margin-left: auto; color: var(--soft); font-size: 11px; }
@@ -179,6 +197,8 @@ pre.output { max-height: 270px; overflow: auto; white-space: pre-wrap; overflow-
 .modal h2 { font-size: 17px; }
 .modal p { color: var(--muted); font-size: 12px; line-height: 1.55; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.shortcut-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.shortcut-list .button { min-height: 27px; font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
 .toast { position: fixed; right: 16px; bottom: 15px; z-index: 7; border: 1px solid #dfe4f4; border-radius: 10px; background: #25264b; color: white; box-shadow: 0 6px 20px #25264b3d; font-size: 12px; padding: 10px 13px; max-width: min(480px, calc(100vw - 32px)); overflow-wrap: anywhere; }
 .toast.error { background: #8c373c; }
 @media (max-width: 1150px) {
@@ -207,5 +227,7 @@ pre.output { max-height: 270px; overflow: auto; white-space: pre-wrap; overflow-
   .inspector { width: min(310px, 100vw); }
   .map-header { padding-inline: 8px; }
   .overview-grid { grid-template-columns: minmax(0, 1fr); }
+  .with-manager { grid-template-areas: "manager" "brief" "decisions"; grid-template-rows: auto; }
+  .manager-form { grid-template-columns: minmax(0, 1fr); }
   .toast { top: 63px; bottom: auto; }
 }

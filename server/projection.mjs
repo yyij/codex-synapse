@@ -1,4 +1,10 @@
 const collapse = (text) => String(text ?? '').replace(/\s+/gu, ' ').trim();
+const focusHints = {
+  implementation: ['功能实现', /需求|接口|实现|测试|待办|代码|file|test/i],
+  debug: ['故障排查', /复现|报错|错误|日志|已排除|回归|error|repro|log/i],
+  comparison: ['方案比较', /方案|理由|约束|优势|代价|备选|tradeoff|option/i]
+};
+export const defaultShortcuts = ['继续分析', '验证这个假设', '列出下一步'];
 export const preview = (text, limit) => {
   const normalized = collapse(text);
   return normalized.length > limit ? normalized.slice(0, limit - 1) + '…' : normalized;
@@ -36,7 +42,7 @@ export function projectWorkspace(threads, state, provider) {
     mode: provider.mode,
     capabilities: provider.capabilities,
     threads: projected, layout: state.layout, preferences: state.preferences,
-    decisions: state.decisions,
+    decisions: state.decisions, groups: state.groups ?? [], shortcuts: state.shortcuts ?? defaultShortcuts,
     stats: {
       threads: active.length,
       branches: active.filter((thread) => thread.parent).length,
@@ -51,19 +57,28 @@ export async function createBrief(provider, threads, selected, question, decisio
   for (const id of selected) {
     const session = threads.find((entry) => entry.id === id);
     if (!session) continue;
-    const last = session.turns.at(-1);
+    const ended = session.turns.filter((turn) => turn.status === 'completed' && turn.prompt);
+    const last = ended.at(-1) ?? session.turns.at(-1);
     lines.push('', '## ' + session.name);
     if (!last) {
       lines.push('会话还没有对话轮次。');
       continue;
     }
-    const detail = await provider.detail(session.id, last.id);
-    const number = session.turns.length;
     const focus = session.focus;
-    if (focus?.enabled && focus.notes) lines.push('重点：' + preview(focus.notes, 500));
-    lines.push('最近的问题：' + preview(last.prompt, 180), '最近的结果：' + preview(detail?.answer || last.answer, 460));
-    lines.push('来源：' + session.name + ' · 第 ' + number + ' 轮');
-    sources.push({ threadId: session.id, turnId: last.id, label: session.name + ' · 第 ' + number + ' 轮' });
+    const preset = focus?.enabled ? focusHints[focus.preset] : null;
+    if (preset) lines.push('保留重点：' + preset[0]);
+    if (focus?.enabled && focus.notes) lines.push('补充重点：' + preview(focus.notes, 500));
+    const highlighted = preset
+      ? ended.slice(-16, -1).findLast((turn) => preset[1].test(turn.prompt + ' ' + turn.answer))
+      : undefined;
+    for (const turn of highlighted ? [highlighted, last] : [last]) {
+      const detail = await provider.detail(session.id, turn.id);
+      const number = session.turns.indexOf(turn) + 1;
+      const label = session.name + ' · 第 ' + number + ' 轮';
+      lines.push('问题：' + preview(turn.prompt, 130), '结果摘录：' + preview(detail?.answer || turn.answer, highlighted ? 250 : 420));
+      lines.push('来源：' + label);
+      sources.push({ threadId: session.id, turnId: turn.id, label });
+    }
   }
   if (decisions.length) {
     lines.push('', '## 项目记录');

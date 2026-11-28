@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { start } from '../server/main.mjs';
+import { removeFixture } from './scratch.mjs';
 
 function fixtureModel() {
   const received = [];
@@ -74,7 +75,7 @@ test('real App Server creates and forks completed turns against a local model fi
     port: 0, mode: 'isolated', model: 'gpt-5-mini', dataDirectory: runtimeDirectory, runtimeDirectory,
     onDiagnostic: (line) => { debug = (debug + line).slice(-6000); }
   });
-  t.after(() => app.close());
+  t.after(async () => { await app.close(); await removeFixture(runtimeDirectory); });
   async function api(path, body, source = app) {
     const response = await fetch(source.url + '/api' + path, body ? {
       method: 'POST', headers: { origin: source.url, 'content-type': 'application/json' }, body: JSON.stringify(body)
@@ -87,7 +88,8 @@ test('real App Server creates and forks completed turns against a local model fi
     let last;
     for (let attempt = 0; attempt < 160; attempt++) {
       last = (await api('/workspace')).threads.find((thread) => thread.id === threadId);
-      if (last?.turns?.length === count && last.turns.every((turn) => turn.status === 'completed')) return last;
+      if (last?.turns?.length === count && last.status !== 'active' &&
+          last.turns.every((turn) => turn.status === 'completed')) return last;
       await delay(120);
     }
     throw new Error('目标轮次未完成；本地模型请求 ' + mock.received.length + '；本地访问 ' +
@@ -122,7 +124,7 @@ test('real App Server creates and forks completed turns against a local model fi
     port: 0, mode: 'desktop', desktopHome: home, model: 'gpt-5-mini',
     dataDirectory: nextRuntime, runtimeDirectory: nextRuntime
   });
-  t.after(() => observer.close());
+  t.after(async () => { await observer.close(); await removeFixture(nextRuntime); });
   const desk = await api('/workspace', undefined, observer);
   assert.equal(desk.threads.find((entry) => entry.id === base.id).canFork, true);
   const imported = await api('/fork', { threadId: base.id, turnId: first.turnId }, observer);
@@ -153,4 +155,20 @@ test('real App Server creates and forks completed turns against a local model fi
   const saved = await readFile(join(nextHome, 'sessions', copiedSource), 'utf8');
   assert.match(saved, /公开接口保持兼容/);
   assert.doesNotMatch(saved, /不同路线中的决定/);
+
+  const firstManager = await api('/manager', { task: 'summary', prompt: '总结两条分支', threadIds: [base.id, child.id] }, observer);
+  assert.equal(firstManager.entries.at(-1).model, true);
+  assert.equal(firstManager.entries.at(-1).sources.length, 2);
+  let manager;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    manager = await api('/manager', undefined, observer);
+    if (manager.entries.at(-1).status !== 'inProgress') break;
+    await delay(100);
+  }
+  assert.equal(manager.entries.at(-1).status, 'completed', JSON.stringify(manager));
+  assert.match(manager.entries.at(-1).reply, /本地模型夹具回复/);
+  const request = mock.received.find((body) => JSON.stringify(body.input).includes('总结两条分支'));
+  assert.ok(request);
+  assert.match(JSON.stringify(request.input), /不同路线中的决定/);
+  assert.ok(!(await api('/workspace', undefined, observer)).threads.some((thread) => thread.name === 'Synapse · 统筹对话'));
 });

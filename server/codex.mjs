@@ -53,7 +53,7 @@ export function codexEnvironment(home, temp) {
 export async function connectCodex({ root, home, temp, executable = 'codex', onEvent = () => {}, onDiagnostic, experimental = false }) {
   const env = codexEnvironment(home, temp);
   if (onDiagnostic) env.RUST_LOG = 'warn,codex_core=debug,codex_api=trace';
-  const child = spawn(executable, ['app-server', '--listen', 'stdio://'], {
+  const child = spawn(executable, ['app-server', '--listen', 'stdio://', '-c', 'cli_auth_credentials_store="file"'], {
     cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env
   });
   const pending = new Map();
@@ -124,7 +124,20 @@ export async function connectCodex({ root, home, temp, executable = 'codex', onE
     child.kill();
     throw error;
   }
-  return { request, close: () => child.kill() };
+  let closing;
+  return {
+    request,
+    close() {
+      closing ??= new Promise((resolve) => {
+        if (child.exitCode !== null || child.signalCode !== null) { resolve(); return; }
+        const timer = setTimeout(() => child.kill(), 1500);
+        timer.unref();
+        child.once('exit', () => { clearTimeout(timer); resolve(); });
+        child.stdin.end();
+      });
+      return closing;
+    }
+  };
 }
 
 export function normalizeTurn(turn, summary = false) {
@@ -178,6 +191,7 @@ export async function isolatedProvider(root, store, {
     projectDirectory(root, runtimeDirectory + '/codex-tmp')
   ]);
   const contexts = new Map();
+  const sending = new Set();
   const rpc = await connectCodex({
     root, home, temp, executable, onDiagnostic, experimental,
     onEvent(method, data) {
@@ -263,16 +277,33 @@ export async function isolatedProvider(root, store, {
       if (prompt) await this.send(thread.id, prompt);
       return { id: thread.id };
     },
+    createManager() {
+      return this.create('Synapse · 统筹对话', '');
+    },
+    async turnState(threadId, turnId) {
+      const thread = await readThread(threadId);
+      const response = await rpc.request('thread/turns/list', { threadId, itemsView: 'notLoaded', limit: 10 });
+      const turn = response.data.find((item) => item.id === turnId);
+      if (!turn) return;
+      if (turn.status === 'completed' && thread.status?.type === 'active') return { status: 'inProgress' };
+      return { status: turn.status, message: turn.error?.message };
+    },
     async send(threadId, prompt) {
       if (!model) throw new Error('隔离模式尚未启用模型');
-      const thread = await readThread(threadId);
-      if (thread.status?.type === 'active') throw new Error('请等待当前轮次结束');
-      await rpc.request('thread/resume', { threadId, ...safeTurn, model, excludeTurns: true });
-      const { turn } = await rpc.request('turn/start', {
-        threadId, model, cwd: root, approvalPolicy: 'never',
-        sandboxPolicy: { type: 'readOnly' }, input: [{ type: 'text', text: prompt, text_elements: [] }]
-      });
-      return { id: threadId, turnId: turn.id };
+      if (sending.has(threadId)) throw new Error('此会话已有消息在发送');
+      sending.add(threadId);
+      try {
+        const thread = await readThread(threadId);
+        if (thread.status?.type === 'active') throw new Error('请等待当前轮次结束');
+        await rpc.request('thread/resume', { threadId, ...safeTurn, model, excludeTurns: true });
+        const { turn } = await rpc.request('turn/start', {
+          threadId, model, cwd: root, approvalPolicy: 'never',
+          sandboxPolicy: { type: 'readOnly' }, input: [{ type: 'text', text: prompt, text_elements: [] }]
+        });
+        return { id: threadId, turnId: turn.id };
+      } finally {
+        sending.delete(threadId);
+      }
     },
     async archive(threadId, archived) {
       await readThread(threadId);

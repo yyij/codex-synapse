@@ -15,6 +15,7 @@ let version = 0;
 let selected;
 let selectedThread;
 let scope = 'all';
+let branchOnly = false;
 let view = 'map';
 let details = window.innerWidth > 860;
 let detailTab = 'response';
@@ -25,6 +26,13 @@ let overviewQuestion = '';
 let brief;
 let briefText = '';
 let activeRefresh;
+let managerOpen = false;
+let manager;
+let managerTimer;
+let managerTask = 'summary';
+let managerPrompt = '';
+let viewTimer;
+let matchingCards = [];
 const selectedBriefThreads = new Set();
 const folded = new Set();
 const formatDate = (time) => time ? new Intl.DateTimeFormat('zh-CN', {
@@ -35,6 +43,7 @@ const graphControl = mountGraph({
   viewport: $('viewport'), stage: $('stage'), canvas: $('edges'), value: $('zoom-value')
 }, {
   pick: (key) => selectNode(key),
+  viewChanged: () => saveView(),
   move: async (node) => {
     const position = { x: node.x, y: node.y };
     workspace.layout[node.key] = position;
@@ -46,6 +55,17 @@ const graphControl = mountGraph({
     }
   }
 });
+
+function saveView() {
+  if (!workspace) return;
+  clearTimeout(viewTimer);
+  viewTimer = setTimeout(() => {
+    if (!workspace || view !== 'map') return;
+    const state = { selected, scope, folded: [...folded], camera: graphControl.getCamera() };
+    if (JSON.stringify(workspace.preferences) === JSON.stringify(state)) return;
+    api('/preferences', state, 'PATCH').then((preferences) => { workspace.preferences = preferences; }).catch(reportError);
+  }, 220);
+}
 
 async function api(path, body, method = 'POST') {
   const response = await fetch('/api' + path, body === undefined ? {} : {
@@ -110,35 +130,50 @@ function renderGraph() {
   const visible = new Set(graph.nodes
     .filter((node) => !hidden.has(node.key) &&
       (!query || nameMatches(node.thread) || turnMatches(node.turn)) &&
-      (scope !== 'focus' || !selectedThread || scoped.has(node.thread.id)))
+      (scope !== 'focus' || !selectedThread || scoped.has(node.thread.id)) &&
+      (!branchOnly || node.thread.parent))
     .map((node) => node.key));
   if (!query && scope === 'focus') {
     const thread = activeThreads.find((entry) => entry.id === selectedThread);
-    const anchor = thread?.anchor;
-    const parent = activeThreads.find((entry) => entry.id === anchor?.threadId);
-    if (parent && anchor) {
-      const cutoff = parent.turns.find((turn) => turn.id === anchor.turnId)?.number;
-      if (cutoff) for (const node of graph.rows.get(parent.id) ?? []) {
-        if (node.turn?.number <= cutoff && !hidden.has(node.key)) visible.add(node.key);
+    const ancestors = new Set();
+    for (let anchor = thread?.anchor; anchor;) {
+      const point = graph.findTurn(anchor.threadId, anchor.turnId);
+      if (!point || ancestors.has(point.thread.id)) break;
+      ancestors.add(point.thread.id);
+      for (const node of graph.rows.get(point.thread.id) ?? []) {
+        if (node.turn?.number <= point.turn?.number && !hidden.has(node.key)) visible.add(node.key);
       }
+      anchor = point.thread.anchor;
     }
   }
   graphControl.update(graph, visible);
+  matchingCards = [...visible];
   graphControl.select(selected);
   const current = workspace.threads.find((thread) => thread.id === selectedThread);
   $('map-title').textContent = scope === 'focus' && current ? current.name : '会话地图';
-  $('map-subtitle').textContent = (scope === 'focus' && current ? '聚焦当前会话及其分支' : '全工作区') +
+  $('map-subtitle').textContent = (branchOnly ? '仅显示分支会话' : scope === 'focus' && current ? '聚焦当前会话及其分支' : '全工作区') +
     ' · ' + visible.size + ' 张卡片';
   $('graph-empty').hidden = visible.size > 0;
   $('graph-empty-message').textContent = query ? '试试其他关键词。' :
     ({ isolated: '这里显示项目隔离区中的会话。', desktop: '该工作目录暂无可读取的已保存桌面会话。' }[workspace.mode] ??
       '新建一个会话，或打开已归档的会话。');
-  $('threads').innerHTML = activeThreads.filter((thread) => !query || nameMatches(thread) || thread.turns.some(turnMatches))
-    .map((thread) => '<button class="thread-row ' + (thread.id === selectedThread ? 'active ' : '') +
+  const sidebar = activeThreads.filter((thread) =>
+    (!branchOnly || thread.parent) && (!query || nameMatches(thread) || thread.turns.some(turnMatches)));
+  const row = (thread) => '<button class="thread-row ' + (thread.id === selectedThread ? 'active ' : '') +
       (thread.parent ? 'branch-row' : '') + '" data-thread="' + escape(thread.id) + '">' +
       '<span class="thread-symbol" aria-hidden="true">' + (thread.parent ? '↳' : '◈') + '</span><span class="thread-meta">' +
       '<span class="thread-name">' + escape(thread.name) + '</span><span class="thread-note">' + thread.totalTurns + ' 轮' +
-      (thread.parent ? ' · 分支' : '') + (thread.archived ? ' · 已归档' : '') + '</span></span></button>').join('') ||
+      (thread.parent ? ' · 分支' : '') + (thread.archived ? ' · 已归档' : '') + '</span></span></button>';
+  const groupMembers = new Set();
+  const groups = workspace.groups.map((group) => {
+    const members = sidebar.filter((thread) => group.threadIds.includes(thread.id));
+    if (!members.length) return '';
+    for (const thread of members) groupMembers.add(thread.id);
+    return '<section class="sidebar-group"><header><span>' + escape(group.name) +
+      '</span><button class="source-link" data-remove-group="' + escape(group.id) + '">取消分组</button></header>' +
+      members.map(row).join('') + '</section>';
+  }).join('');
+  $('threads').innerHTML = (groups + sidebar.filter((thread) => !groupMembers.has(thread.id)).map(row).join('')) ||
     '<p class="muted small" style="padding:10px">暂无匹配的会话</p>';
   $('thread-count').textContent = activeThreads.length + ' 个会话';
 }
@@ -155,6 +190,7 @@ function selectNode(key, { center = false, preserveTab = false } = {}) {
   renderGraph();
   if (center) graphControl.center(key);
   renderDetail();
+  saveView();
 }
 
 function setDetails(open) {
@@ -202,8 +238,10 @@ function renderDetail() {
     '<div id="detail-body" class="detail-body"></div>' +
     '<div class="detail-footer">' +
     (canFork ? '<button class="button primary" data-action="fork">↳ 从这里分支</button>' : '') +
-    (canSend ? '<button class="button" data-action="send">继续会话</button>' : '') +
+    (canSend ? (thread.status === 'active' ? '<button class="button" disabled>当前轮次进行中</button>' :
+      '<button class="button" data-action="send">继续会话</button>') : '') +
     (desktop ? '<a class="button" href="' + escape(thread.desktopUrl) + '">在 Codex 打开 ↗</a>' : '') +
+    (thread.source === 'isolated' ? '<button class="button" data-action="resume-command">复制 Codex 恢复命令</button>' : '') +
     (thread.canArchive ? '<button class="button" data-action="archive">' + menu + '</button>' : '') +
     '</div>';
   if (detailTab === 'context') {
@@ -242,7 +280,8 @@ function fillDetail(body, node) {
     '<div><h3>用户提问</h3><div class="prompt-box">' + escape(body.prompt || node.turn.prompt) + '</div></div>' +
     '<div><h3>Codex 回复</h3><div id="response-text" class="response-text">' + escape(body.answer) + '</div></div>' +
     warning + '<div class="field-inline">' +
-    (node.thread.canSend && !node.thread.archived ? '<button class="source-link" data-action="quote">引用选中文字追问</button>' : '') +
+    (workspace.threads.some((thread) => thread.canSend && !thread.archived && thread.status !== 'active')
+      ? '<button class="source-link" data-action="quote">引用选中文字</button>' : '') +
     (children ? '<button class="source-link" data-action="fold">' + (folded.has(node.key) ? '展开后续轮次' : '折叠后续轮次') + '</button>' : '') +
     '</div>';
 }
@@ -288,6 +327,12 @@ function modal(title, content, label, action) {
       submit.disabled = false;
     }
   };
+  form.onkeydown = (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing && !form.querySelector('[type="submit"]').disabled) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
+  };
   dialog.showModal();
   form.querySelector('input, textarea, select')?.focus();
 }
@@ -313,13 +358,28 @@ function openNew(prompt = '') {
   });
 }
 
-function openSend(node, text = '') {
-  const context = '<p>将发送到「' + escape(node.thread.name) + '」的最新位置。</p>';
-  modal('继续当前会话', context + '<label class="field">消息<textarea name="prompt" required maxlength="14000">' +
-    escape(text) + '</textarea></label>', '发送', async (data) => {
-    const result = await api('/send', { threadId: node.thread.id, prompt: data.get('prompt') });
+function openSend(node, text = '', quote = false) {
+  const targets = workspace.threads.filter((thread) => thread.canSend && !thread.archived && thread.status !== 'active');
+  const context = quote ? '<label class="field">发送到<select name="target">' +
+    targets.map((thread) => '<option value="' + escape(thread.id) + '" ' + (thread.id === node.thread.id ? 'selected' : '') +
+      '>' + escape(thread.name) + '</option>').join('') + '</select></label>' :
+    '<p>将发送到「' + escape(node.thread.name) + '」的最新位置。</p>';
+  const shortcuts = workspace.shortcuts.length ? '<div class="shortcut-list">' + workspace.shortcuts
+    .map((item, i) => '<button class="button subtle" type="button" data-shortcut="' + i + '">' + escape(item) + '</button>').join('') +
+      '</div>' : '';
+  modal(quote ? '引用到会话' : '继续当前会话', context + '<label class="field">消息<textarea name="prompt" required maxlength="14000">' +
+    escape(text) + '</textarea></label>' + shortcuts, '发送', async (data) => {
+    const result = await api('/send', { threadId: quote ? data.get('target') : node.thread.id, prompt: data.get('prompt') });
     await showResult(result.id, '消息已发送', result.turnId);
     if (workspace.mode !== 'demo') scheduleActiveRefresh();
+  });
+  $('dialog-content').querySelector('.shortcut-list')?.addEventListener('click', (event) => {
+    const which = event.target.closest('[data-shortcut]')?.dataset.shortcut;
+    if (which === undefined) return;
+    const area = $('dialog-content').querySelector('textarea');
+    const insert = (area.value && !area.value.endsWith('\n') ? '\n' : '') + workspace.shortcuts[+which];
+    area.value = (area.value + insert).slice(0, 14000);
+    area.focus();
   });
 }
 
@@ -340,6 +400,9 @@ function scheduleActiveRefresh() {
   }, 1800);
 }
 
+$('inspector').addEventListener('mousedown', (event) => {
+  if (event.target.closest('[data-action="quote"]')) event.preventDefault();
+});
 $('inspector').addEventListener('click', (event) => {
   const tab = event.target.closest('[data-detail-tab]')?.dataset.detailTab;
   if (tab) { detailTab = tab; renderDetail(); return; }
@@ -349,13 +412,17 @@ $('inspector').addEventListener('click', (event) => {
   const { thread, turn } = node;
   if (action === 'close') setDetails(false);
   if (action === 'send') openSend(node);
+  if (action === 'resume-command') {
+    navigator.clipboard.writeText('node server/codex-local.mjs resume ' + thread.id)
+      .then(() => notify('已复制命令，请在项目目录中运行')).catch(reportError);
+  }
   if (action === 'quote') {
     const selection = window.getSelection();
     const response = $('response-text');
     const quote = response?.contains(selection?.anchorNode) && response.contains(selection?.focusNode)
       ? selection.toString().trim() : '';
     if (!quote) { notify('先在回复中选择需要引用的文字'); return; }
-    openSend(node, '引用「' + thread.name + '」第 ' + turn.number + ' 轮：\n' + quote.slice(0, 4500) + '\n\n');
+    openSend(node, '引用「' + thread.name + '」第 ' + turn.number + ' 轮：\n' + quote.slice(0, 4500) + '\n\n', true);
   }
   if (action === 'anchor') openSource(thread.anchor);
   if (action === 'fold') {
@@ -363,6 +430,7 @@ $('inspector').addEventListener('click', (event) => {
     else folded.add(node.key);
     renderGraph();
     renderDetail();
+    saveView();
   }
   if (action === 'fork') {
     const fromDesktop = thread.source === 'desktop';
@@ -403,8 +471,14 @@ function openSource(source) {
   }
   const node = graph.findTurn(source.threadId, source.turnId);
   if (!node) { notify('该来源轮次不在当前会话列表中'); return; }
-  folded.clear();
+  const incoming = new Map(graph.edges.map((edge) => [edge.to, edge.from]));
+  const seen = new Set();
+  for (let key = incoming.get(node.key); key && !seen.has(key); key = incoming.get(key)) {
+    seen.add(key);
+    folded.delete(key);
+  }
   $('search').value = '';
+  branchOnly = false;
   showView('map');
   selectNode(node.key, { center: true });
 }
@@ -418,16 +492,23 @@ function showView(mode) {
     if (item === mode) $(item + '-tab').setAttribute('aria-current', 'page');
     else $(item + '-tab').removeAttribute('aria-current');
   }
-  if (mode === 'overview' && workspace) renderOverview();
+  if (mode === 'overview' && workspace) {
+    renderOverview();
+    if (managerOpen) loadManager();
+  }
 }
 
 function renderOverview() {
   const { stats, decisions, threads } = workspace;
   $('overview-page').innerHTML = '<div class="overview-header"><div><h1>项目总览</h1>' +
-    '<p class="muted">检查会话进度、汇总分支，并整理可交接的材料。</p></div></div>' +
-    '<div class="stats"><div class="stat">活跃会话<b>' + stats.threads + '</b></div>' +
-    '<div class="stat">原生会话分支<b>' + stats.branches + '</b></div><div class="stat">独立轮次<b>' +
-    stats.turns + '</b></div></div><div class="overview-grid"><section class="overview-panel">' +
+    '<p class="muted">检查会话进度、汇总分支，并整理可交接的材料。</p></div>' +
+    '<button id="manager-toggle" class="button ' + (managerOpen ? 'subtle' : 'primary') +
+    '" aria-pressed="' + managerOpen + '">' + (managerOpen ? '关闭统筹对话' : '打开统筹对话') + '</button></div>' +
+    '<div class="stats"><button class="stat" data-stat="all">活跃会话<b>' + stats.threads + '</b></button>' +
+    '<button class="stat" data-stat="branches">原生会话分支<b>' + stats.branches + '</b></button><button class="stat" data-stat="all">独立轮次<b>' +
+    stats.turns + '</b></button></div><div class="overview-grid' + (managerOpen ? ' with-manager' : '') + '">' +
+    (managerOpen ? '<section class="overview-panel manager-panel" id="manager-panel" aria-label="统筹对话"></section>' : '') +
+    '<section class="overview-panel brief-panel">' +
     '<h2>统筹与交接</h2><label class="field">目标<input id="brief-question" maxlength="500" placeholder="例如：比较两条路线并整理下一步" value="' +
     escape(overviewQuestion) + '"></label><div class="selection-list">' +
     threads.filter((entry) => !entry.archived).map((thread) => '<label class="check"><input type="checkbox" data-brief-thread="' +
@@ -438,12 +519,20 @@ function renderOverview() {
       '</textarea></label><div>' + brief.sources.map((source, i) => '<button class="source-link" data-brief-source="' + i +
       '">' + escape(source.label) + '</button>').join(' · ') + '</div><div class="field-inline"><button class="button" id="copy-brief">复制交接稿</button>' +
       (workspace.capabilities.send && workspace.capabilities.create ? '<button class="button subtle" id="handoff">带交接稿开新会话</button>' : '') + '</div>' : '') +
-    '</section><section class="overview-panel"><h2>已确认的项目决定</h2><form id="decision-form" class="field">' +
+    '</section><section class="overview-panel decision-panel"><h2>已确认的项目决定</h2><form id="decision-form" class="field">' +
     '<div class="field-inline"><input id="decision-text" maxlength="1000" placeholder="记录一项已确认的决定" required>' +
     '<button type="submit" class="button">记录</button></div></form><ul class="decision-list">' +
     (decisions.length ? decisions.toReversed().map((decision) => '<li>' + escape(decision.text) +
       (decision.source ? '<button class="source-link" data-decision-source="' + escape(decision.id) + '">查看来源卡片</button>' : '') +
-      '</li>').join('') : '<li class="muted">暂无项目决定。</li>') + '</ul></section></div>';
+    '</li>').join('') : '<li class="muted">暂无项目决定。</li>') + '</ul></section></div>';
+  $('manager-toggle').onclick = () => {
+    managerOpen = !managerOpen;
+    renderOverview();
+    if (managerOpen) {
+      loadManager();
+      $('manager-message')?.focus({ preventScroll: true });
+    }
+  };
   $('brief-question').oninput = (event) => { overviewQuestion = event.target.value; };
   if ($('brief-text')) $('brief-text').oninput = (event) => { briefText = event.target.value; };
   $('build-brief').onclick = async (event) => {
@@ -472,6 +561,75 @@ function renderOverview() {
       notify('已记录项目决定');
     } catch (error) { reportError(error); }
   };
+  if (managerOpen) renderManager();
+}
+
+function renderManager() {
+  const panel = $('manager-panel');
+  if (!panel) return;
+  const entries = manager?.entries ?? [];
+  const pending = entries.at(-1)?.status === 'inProgress';
+  const names = { summary: '汇总分支', organize: '建议整理', handoff: '起草交接', stats: '查询统计' };
+  panel.innerHTML = '<div class="manager-heading"><h2>统筹对话</h2><span class="mode-badge">' +
+    (manager?.usesModel ? '项目隔离模型' : '本地整理') + '</span></div>' +
+    '<p class="muted small">使用已勾选的分支作为来源。统计按整个工作区计算。</p>' +
+    '<div class="manager-history" id="manager-history" aria-live="polite">' +
+    (entries.length ? entries.map((entry) => '<article class="manager-exchange"><header><strong>' +
+      escape(names[entry.task] ?? entry.task) + '</strong><span>' + escape(formatDate(entry.time)) +
+      '</span></header><p class="manager-question">' + escape(entry.prompt) +
+      '</p><div class="manager-reply">' + escape(entry.status === 'inProgress' ? '正在整理…' : entry.reply) + '</div>' +
+      (entry.sources.length ? '<div class="manager-sources">' + entry.sources.map((source, i) =>
+        '<button type="button" class="source-link" data-manager-entry="' + escape(entry.id) + '" data-manager-source="' +
+        i + '">' + escape(source.label) + '</button>').join('') + '</div>' : '') +
+      (entry.status === 'completed' && entry.groups?.length ? '<div class="manager-sources">' +
+        entry.groups.map((group, i) => '<button class="button subtle" type="button" data-group-entry="' + escape(entry.id) +
+          '" data-apply-group="' + i + '">采用分组 · ' + escape(group.name) + '</button>').join('') + '</div>' : '') +
+      (entry.status === 'completed' && entry.task !== 'stats' ?
+        '<button class="source-link" type="button" data-manager-draft="' + escape(entry.id) + '">带入交接稿</button>' : '') +
+      '</article>').join('') : '<p class="muted small">例如：「总结会话地图与性能分支的结果，列出下一步。」</p>') +
+    '</div><form id="manager-form" class="manager-form"><label class="field">操作<select id="manager-task">' +
+    Object.entries(names).map(([key, label]) => '<option value="' + key + '" ' + (managerTask === key ? 'selected' : '') + '>' +
+    label + '</option>').join('') + '</select></label><label class="field">问题<textarea id="manager-message" required maxlength="1500">' +
+    escape(managerPrompt) + '</textarea></label><button class="button primary" type="submit" ' +
+    (pending ? 'disabled' : '') + '>发送</button></form>';
+  const history = $('manager-history');
+  history.scrollTop = history.scrollHeight;
+  $('manager-task').onchange = (event) => { managerTask = event.target.value; };
+  $('manager-message').oninput = (event) => { managerPrompt = event.target.value; };
+  $('manager-form').onsubmit = async (event) => {
+    event.preventDefault();
+    const button = event.currentTarget.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      manager = await api('/manager', { task: managerTask, prompt: managerPrompt, threadIds: [...selectedBriefThreads] });
+      managerPrompt = '';
+      renderManager();
+      pollManager();
+    } catch (error) {
+      button.disabled = false;
+      reportError(error);
+    }
+  };
+}
+
+async function loadManager() {
+  try {
+    const data = await api('/manager');
+    if (JSON.stringify(data) !== JSON.stringify(manager)) {
+      const focused = document.activeElement?.id === 'manager-message';
+      manager = data;
+      renderManager();
+      if (focused) $('manager-message')?.focus();
+    }
+    pollManager();
+  } catch (error) { reportError(error); }
+}
+
+function pollManager() {
+  clearTimeout(managerTimer);
+  if (managerOpen && view === 'overview' && manager?.entries.at(-1)?.status === 'inProgress') {
+    managerTimer = setTimeout(loadManager, 1500);
+  }
 }
 
 $('overview-page').addEventListener('change', (event) => {
@@ -482,8 +640,42 @@ $('overview-page').addEventListener('change', (event) => {
 });
 $('overview-page').addEventListener('click', (event) => {
   const el = event.target;
+  const statistic = el.closest('[data-stat]')?.dataset.stat;
+  if (statistic) {
+    $('show-archived').checked = false;
+    $('search').value = '';
+    showView('map');
+    branchOnly = statistic === 'branches';
+    setScope('all');
+    refreshGraph();
+    if (branchOnly && matchingCards.length && !matchingCards.includes(selected)) selectNode(matchingCards[0]);
+    graphControl.fit();
+    return;
+  }
   if (el.dataset.briefSource !== undefined) openSource(brief?.sources[+el.dataset.briefSource]);
   if (el.dataset.decisionSource) openSource(workspace.decisions.find((decision) => decision.id === el.dataset.decisionSource)?.source);
+  if (el.dataset.managerEntry) {
+    openSource(manager?.entries.find((entry) => entry.id === el.dataset.managerEntry)?.sources[+el.dataset.managerSource]);
+  }
+  if (el.dataset.groupEntry) {
+    const group = manager?.entries.find((entry) => entry.id === el.dataset.groupEntry)?.groups[+el.dataset.applyGroup];
+    if (!group) return;
+    modal('采用分组', '<p>此分组只用于 Synapse 会话列表。</p><label class="field">分组名称<input name="name" maxlength="90" required value="' +
+      escape(group.name) + '"></label>', '应用', async (data) => {
+      workspace.groups = await api('/groups', { name: data.get('name'), threadIds: group.threadIds });
+      renderGraph();
+      notify('已添加分组');
+    });
+  }
+  if (el.dataset.managerDraft) {
+    const entry = manager?.entries.find((item) => item.id === el.dataset.managerDraft);
+    if (!entry) return;
+    brief = { text: entry.reply, sources: entry.sources };
+    briefText = entry.reply;
+    renderOverview();
+    $('brief-text')?.scrollIntoView({ block: 'nearest' });
+    $('brief-text')?.focus();
+  }
 });
 
 async function refresh({ quiet = false } = {}) {
@@ -491,14 +683,26 @@ async function refresh({ quiet = false } = {}) {
   const response = await api('/workspace');
   if (stamp !== version) return;
   if (quiet && workspace && JSON.stringify(response) === JSON.stringify(workspace)) return;
+  const firstLoad = workspace == null;
   workspace = response;
   detailCache = undefined;
   const badge = $('mode-badge');
   badge.textContent = { demo: '演示模式', isolated: '项目隔离模式', desktop: '桌面只读' }[workspace.mode];
+  badge.title = 'Codex Synapse v' + workspace.version;
   badge.classList.toggle('isolated', workspace.mode === 'isolated');
   badge.classList.toggle('desktop', workspace.mode === 'desktop');
   $('new-chat').disabled = !workspace.capabilities.create;
-  refreshGraph();
+  if (firstLoad && workspace.preferences.camera) {
+    graphControl.restoreCamera(workspace.preferences.camera);
+    for (const key of workspace.preferences.folded ?? []) folded.add(key);
+    selected = workspace.preferences.selected;
+    scope = workspace.preferences.scope ?? 'all';
+    graph = buildGraph(allowedThreads(), workspace.layout);
+    selectedThread = graph.byKey.get(selected)?.thread.id;
+    setScope(scope);
+  } else {
+    refreshGraph();
+  }
   if (!graph.byKey.has(selected)) {
     const row = graph.rows.get(selectedThread) ?? graph.rows.values().next().value;
     const entry = row?.at(selectedThread ? -1 : Math.min(1, row.length - 1));
@@ -508,10 +712,20 @@ async function refresh({ quiet = false } = {}) {
     graphControl.readable(selected);
   }
   if (details) renderDetail();
+  if (firstLoad) saveView();
   if (view === 'overview') renderOverview();
 }
 
 $('threads').onclick = (event) => {
+  const remove = event.target.closest('[data-remove-group]')?.dataset.removeGroup;
+  if (remove) {
+    api('/groups/remove', { id: remove }, 'PATCH').then((groups) => {
+      workspace.groups = groups;
+      renderGraph();
+      notify('已取消分组');
+    }).catch(reportError);
+    return;
+  }
   const id = event.target.closest('[data-thread]')?.dataset.thread;
   if (id) {
     selectNode(forThread(id), { center: true });
@@ -525,15 +739,28 @@ $('mobile-sessions').onclick = () => {
   const open = $('map-page').classList.toggle('mobile-sessions');
   $('mobile-sessions').setAttribute('aria-expanded', String(open));
 };
-$('search').oninput = () => { if (workspace) renderGraph(); };
+$('search').oninput = () => {
+  if (!workspace) return;
+  renderGraph();
+  if ($('search').value.trim() && matchingCards.length === 1) graphControl.center(matchingCards[0]);
+};
 $('show-archived').onchange = () => refresh().catch(reportError);
 $('map-tab').onclick = () => showView('map');
 $('overview-tab').onclick = () => showView('overview');
 $('refresh').onclick = () => refresh().then(() => notify('已刷新会话')).catch(reportError);
 $('new-chat').onclick = () => openNew();
 $('toggle-details').onclick = () => { if (workspace) { setDetails(!details); if (details) renderDetail(); } };
-$('all-scope').onclick = () => setScope('all');
-$('focus-scope').onclick = () => setScope('focus');
+$('workspace-settings').onclick = () => {
+  if (!workspace) return;
+  modal('快捷追问设置',
+    '<label class="field">快捷追问词 · 每行一条<textarea name="shortcuts" maxlength="650">' +
+    escape(workspace.shortcuts.join('\n')) + '</textarea></label>', '保存', async (data) => {
+      workspace.shortcuts = await api('/shortcuts', { values: String(data.get('shortcuts')).split(/\r?\n/).map((item) => item.trim()).filter(Boolean) }, 'PATCH');
+      notify('已保存快捷追问词');
+    });
+};
+$('all-scope').onclick = () => { branchOnly = false; setScope('all'); };
+$('focus-scope').onclick = () => { branchOnly = false; setScope('focus'); };
 function setScope(value) {
   scope = value;
   for (const mode of ['all', 'focus']) {
@@ -541,6 +768,7 @@ function setScope(value) {
     $(mode + '-scope').setAttribute('aria-pressed', String(mode === scope));
   }
   if (workspace) renderGraph();
+  saveView();
 }
 $('reflow').onclick = async () => {
   try {
