@@ -1,10 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { copyFile, mkdtemp, open, realpath, rmdir, stat, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { pipeline } from 'node:stream/promises';
 import { projectDirectory } from './store.mjs';
-import { normalizeTurn } from './codex.mjs';
+import { isolatedProvider, normalizeTurn } from './codex.mjs';
 import { preview } from './projection.mjs';
 
 const desktopId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -55,7 +57,7 @@ async function withDesktopSnapshot(input, scratch, project) {
   }
 }
 
-async function forkParent(home, path) {
+async function rolloutMeta(home, path) {
   if (!path || !isAbsolute(path)) return null;
   let handle;
   try {
@@ -71,7 +73,14 @@ async function forkParent(home, path) {
       const entry = JSON.parse(line);
       if (entry.type !== 'session_meta') continue;
       const parent = entry.payload?.forked_from_id ?? entry.payload?.forkedFromId;
-      return desktopId.test(parent ?? '') ? parent : null;
+      if (!desktopId.test(entry.payload?.id ?? '')) return null;
+      const base = entry.payload.history_base;
+      return {
+        path: verified, id: entry.payload.id,
+        parent: desktopId.test(parent ?? '') ? parent : null,
+        base: base && desktopId.test(base.thread_id ?? '') && Number.isSafeInteger(base.end_byte_offset) && base.end_byte_offset > 0
+          ? { threadId: base.thread_id, cutoff: base.end_byte_offset } : null
+      };
     }
   } catch {
     return null;
@@ -99,7 +108,8 @@ function historySchema(db) {
   }
 }
 
-export async function desktopProvider(root, { desktopHome = join(homedir(), '.codex'), workspaceDirectory = root } = {}) {
+export async function desktopProvider(root, store, options = {}) {
+  const { desktopHome = join(homedir(), '.codex'), workspaceDirectory = root } = options;
   const home = await realpath(desktopHome);
   const workspace = await realpath(workspaceDirectory);
   const scratch = await projectDirectory(root, '.runtime/desktop-read');
@@ -107,10 +117,25 @@ export async function desktopProvider(root, { desktopHome = join(homedir(), '.co
   const historyFile = join(home, 'thread_history_1.sqlite');
   let index;
   let loading;
+  let importing = Promise.resolve();
   let seen = '';
+  let enginePromise;
+  const engine = () => {
+    enginePromise ??= isolatedProvider(root, store, { ...options, experimental: true }).catch((error) => {
+      enginePromise = undefined;
+      throw error;
+    });
+    return enginePromise;
+  };
+  const normalized = workspace.replaceAll('\\', '/').replace(/\/$/, '');
+  const prefixed = normalized.startsWith('//') ? '//?/UNC/' + normalized.slice(2) : '//?/' + normalized;
+  const where = process.platform === 'win32'
+    ? "rtrim(replace(cwd, char(92), '/'), '/') COLLATE NOCASE IN (?, ?)"
+    : 'cwd = ?';
   const stateMatches = (db) => db.prepare(
-    "SELECT id, cwd, archived, name, title, first_user_message, updated_at, updated_at_ms, rollout_path FROM threads WHERE rtrim(replace(cwd, char(92), '/'), '/') = ? COLLATE NOCASE ORDER BY updated_at_ms DESC, updated_at DESC"
-  ).all(workspace.replaceAll('\\', '/').replace(/\/$/, ''));
+    'SELECT id, cwd, archived, name, title, first_user_message, updated_at, updated_at_ms, rollout_path FROM threads WHERE ' +
+    where + ' ORDER BY updated_at_ms DESC, updated_at DESC'
+  ).all(...(process.platform === 'win32' ? [normalized, prefixed] : [workspace]));
   async function update() {
     const signature = (await Promise.all([
       fingerprint(stateFile), fingerprint(stateFile + '-wal'), fingerprint(historyFile), fingerprint(historyFile + '-wal')
@@ -122,7 +147,7 @@ export async function desktopProvider(root, { desktopHome = join(homedir(), '.co
     if (valid.length && await fingerprint(historyFile)) {
       turns = await withDesktopSnapshot(historyFile, scratch, (db) => {
         historySchema(db);
-        const select = db.prepare(`SELECT t.turn_id, t.status, t.started_at,
+        const select = db.prepare(`SELECT t.turn_id, t.status, t.started_at, t.rollout_end_byte_offset,
           (SELECT item_json FROM thread_items WHERE thread_id=t.thread_id AND item_id=t.first_user_item_id AND length(item_json)<65536 LIMIT 1) AS question,
           (SELECT item_json FROM thread_items WHERE thread_id=t.thread_id AND item_id=t.final_agent_item_id AND length(item_json)<65536 LIMIT 1) AS answer,
           (SELECT count(*) FROM thread_items WHERE thread_id=t.thread_id AND turn_id=t.turn_id AND item_type IN ('commandExecution','fileChange','mcpToolCall','dynamicToolCall','webSearch')) AS tools,
@@ -133,45 +158,142 @@ export async function desktopProvider(root, { desktopHome = join(homedir(), '.co
             id: row.turn_id, status: row.status, startedAt: row.started_at,
             items: jsonItems([{ item_json: row.question }, { item_json: row.answer }])
           }, true);
-          return { ...turn, tools: Array(Math.min(row.tools, 1000)).fill(null), compacted: Boolean(row.compacted) };
+          return {
+            ...turn, origin: id, tools: Array(Math.min(row.tools, 1000)).fill(null), compacted: Boolean(row.compacted),
+            cutoff: row.rollout_end_byte_offset, canFork: Number.isSafeInteger(row.rollout_end_byte_offset) && row.rollout_end_byte_offset > 0
+          };
         })]));
       });
     }
     const result = [];
     for (const session of valid) {
       const history = turns.get(session.id) ?? [];
+      const rollout = await rolloutMeta(home, session.rollout_path);
+      const eligible = rollout?.id === session.id;
       result.push({
         id: session.id, source: 'desktop', cwd: session.cwd, archived: Boolean(session.archived),
         name: session.name || session.title || preview(session.first_user_message, 40) || '未命名会话',
         updated: session.updated_at_ms ?? session.updated_at * 1000,
-        parent: await forkParent(home, session.rollout_path), turns: history,
+        parent: eligible ? rollout.parent : null, base: eligible ? rollout.base : null, turns: history,
+        snapshot: eligible ? rollout.path : null, canFork: eligible, canSend: false, canArchive: false,
         status: history.at(-1)?.status === 'inProgress' ? 'active' : 'idle',
         desktopUrl: 'codex://threads/' + session.id
       });
     }
+    const byId = new Map(result.map((thread) => [thread.id, thread]));
+    const assembled = new Set();
+    function assemble(thread, trail = new Set()) {
+      if (assembled.has(thread.id)) return;
+      if (trail.has(thread.id)) { thread.canFork = false; return; }
+      trail.add(thread.id);
+      const parent = byId.get(thread.parent);
+      if (thread.base) {
+        const baseThread = byId.get(thread.base.threadId);
+        if (!baseThread || trail.has(baseThread.id)) { thread.canFork = false; return; }
+        assemble(baseThread, trail);
+        const cut = baseThread.turns.findIndex((turn) =>
+          turn.origin === baseThread.id && Number.isSafeInteger(turn.cutoff) && Math.abs(turn.cutoff - thread.base.cutoff) <= 1);
+        if (cut < 0) { thread.canFork = false; return; }
+        const inherited = baseThread.turns.slice(0, cut + 1);
+        thread.anchor = { threadId: baseThread.id, turnId: inherited.at(-1).id };
+        if (thread.turns[0]?.id !== inherited[0]?.id) thread.turns = [...inherited, ...thread.turns];
+        thread.canFork &&= baseThread.canFork;
+        assembled.add(thread.id);
+        return;
+      }
+      if (!parent) { assembled.add(thread.id); return; }
+      assemble(parent, trail);
+      let index = 0;
+      while (index < thread.turns.length && thread.turns[index].id === parent.turns[index]?.id) index++;
+      if (index) thread.anchor = { threadId: parent.id, turnId: parent.turns[index - 1].id };
+      assembled.add(thread.id);
+    }
+    for (const thread of result) assemble(thread);
     seen = signature;
     index = result;
     return result;
   }
-  const list = () => {
+  const desktopList = () => {
     loading ??= update().finally(() => { loading = undefined; });
     return loading;
   };
+  const lists = async () => {
+    const personal = await desktopList();
+    const detached = Object.keys(store.read().anchors);
+    if (!detached.length) return personal;
+    const isolated = await (await engine()).list();
+    const ids = new Set(personal.map((thread) => thread.id));
+    const branches = new Set(detached);
+    return [...personal, ...isolated.filter((thread) => branches.has(thread.id) && !ids.has(thread.id))];
+  };
+  const isFork = (id) => Object.hasOwn(store.read().anchors, id);
 
   return {
     mode: 'desktop',
-    capabilities: { fork: false, archive: false, create: false, send: false, desktop: true },
-    list,
+    capabilities: { fork: true, archive: true, create: false, send: Boolean(options.model), desktop: true, isolatedFork: true },
+    list: lists,
+    close: async () => { if (enginePromise) (await enginePromise.catch(() => null))?.close(); },
     async detail(threadId, turnId) {
-      const thread = (await list()).find((entry) => entry.id === threadId);
+      if (isFork(threadId)) return (await engine()).detail(threadId, turnId);
+      const thread = (await desktopList()).find((entry) => entry.id === threadId);
       const turn = thread?.turns.find((entry) => entry.id === turnId);
       if (!turn) return undefined;
       return withDesktopSnapshot(historyFile, scratch, (db) => {
         const rows = db.prepare(`SELECT item_json, item_type FROM thread_items
-          WHERE thread_id = ? AND turn_id = ? AND length(item_json) < 524288 ORDER BY rollout_ordinal LIMIT 51`).all(threadId, turnId);
+          WHERE thread_id = ? AND turn_id = ? AND length(item_json) < 524288 ORDER BY rollout_ordinal LIMIT 51`).all(turn.origin ?? threadId, turnId);
         const display = rows.slice(0, 50).filter((row) => systemItems.has(row.item_type) || ['userMessage', 'agentMessage'].includes(row.item_type));
         return { ...normalizeTurn({ id: turnId, status: turn.status, startedAt: turn.time / 1000, items: jsonItems(display) }), more: rows.length > 50 };
       });
+    },
+    async fork(threadId, turnId) {
+      if (isFork(threadId)) return (await engine()).fork(threadId, turnId);
+      const desktop = await desktopList();
+      const thread = desktop.find((entry) => entry.id === threadId);
+      const turn = thread?.turns.find((entry) => entry.id === turnId);
+      if (!thread?.snapshot || !thread.canFork || turn?.origin !== threadId || turn.status !== 'completed' || !turn.canFork) {
+        throw new Error('此桌面轮次缺少已完成的本地会话文件，可在 Codex 中打开原会话');
+      }
+      const operation = importing.then(async () => {
+        const scratchCopy = await mkdtemp(join(scratch, 'fork-'));
+        const copied = [];
+        async function copyPrefix(session, cutoff) {
+          const copy = join(scratchCopy, basename(session.snapshot));
+          const revalidated = await rolloutMeta(home, session.snapshot);
+          if (revalidated?.id !== session.id) throw new Error('源会话文件已变化，请刷新后再试');
+          const before = await fingerprint(revalidated.path);
+          copied.push(copy);
+          await pipeline(createReadStream(revalidated.path, { end: cutoff - 1 }), createWriteStream(copy, { flags: 'wx' }));
+          if ((await stat(copy)).size !== cutoff || before !== await fingerprint(revalidated.path)) {
+            throw new Error('桌面正在写入该会话，请稍后重试');
+          }
+          return copy;
+        }
+        try {
+          const connection = await engine();
+          const lineage = new Set([threadId]);
+          for (let base = thread.base; base;) {
+            const parent = desktop.find((entry) => entry.id === base.threadId);
+            if (!parent?.snapshot || lineage.has(parent.id)) throw new Error('找不到完整的分支来源，可在个人 Codex 打开原会话');
+            lineage.add(parent.id);
+            await connection.retainSource(await copyPrefix(parent, base.cutoff));
+            base = parent.base;
+          }
+          return await connection.importFork(threadId, turnId, await copyPrefix(thread, turn.cutoff));
+        } finally {
+          for (const copy of copied) await unlink(copy).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+          await rmdir(scratchCopy);
+        }
+      });
+      importing = operation.catch(() => {});
+      return operation;
+    },
+    async send(threadId, prompt) {
+      if (!isFork(threadId)) throw new Error('请在 Codex 中继续个人会话');
+      return (await engine()).send(threadId, prompt);
+    },
+    async archive(threadId, archived) {
+      if (!isFork(threadId)) throw new Error('请在 Codex 中归档个人会话');
+      return (await engine()).archive(threadId, archived);
     }
   };
 }

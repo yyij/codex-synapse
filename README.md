@@ -20,7 +20,7 @@ node server/main.mjs isolated
 
 隔离模式启动项目自己的 App Server。会话和认证目录在项目的 `.runtime/codex-home` 下，临时目录在 `.runtime/codex-tmp`。地图布局、分支锚点、重点和项目决定保存在 `.synapse`。隔离模式的模型发送必须显式配置，在配置前可以读取或创建无消息的会话。
 
-如果需要查看个人桌面端已保存的会话，运行 `node server/main.mjs desktop`。默认读取与本项目工作目录匹配的本机会话。可用 `SYNAPSE_WORKSPACE` 指定另一个要查看的工作目录，或用 `SYNAPSE_DESKTOP_HOME` 指定明确的数据源目录。桌面模式能跳到 Codex，分支和归档仍在 Codex 内操作。
+如果需要查看个人桌面端已保存的会话，运行 `node server/main.mjs desktop`。默认读取与本项目工作目录匹配的本机会话。可用 `SYNAPSE_WORKSPACE` 指定另一个要查看的工作目录，或用 `SYNAPSE_DESKTOP_HOME` 指定明确的数据源目录。点原会话可跳回 Codex。支持本地历史的已完成轮次可以从画布创建隔离分支，隔离分支使用本项目作为运行目录。
 
 ## 当前版本
 
@@ -37,6 +37,6 @@ node --test test/*.test.mjs
 node test/browser.mjs
 ```
 
-浏览器测试用本机 Chromium（Chrome 或 Edge），采用项目内临时配置和模拟会话。截图放在 `.runtime/qa`。自动化测试不发送模型请求。
+浏览器测试用本机 Chromium（Chrome 或 Edge），采用项目内临时配置和模拟会话。截图放在 `.runtime/qa`。原生协议测试在项目隔离区连接本地流式回复夹具。测试不调用在线模型。
 
 [迭代记录](CHANGELOG.md) · [实施路线](docs/roadmap.md) · [Codex 接入与回退指南](docs/codex-rollback.md)

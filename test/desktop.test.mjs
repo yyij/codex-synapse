@@ -21,7 +21,7 @@ test('desktop mode reads a scoped WAL snapshot, opens native links, and keeps so
     PRAGMA wal_checkpoint(TRUNCATE);`);
   history.exec(`PRAGMA journal_mode=WAL;
     CREATE TABLE thread_turns(thread_id TEXT, turn_id TEXT, status TEXT, started_at INTEGER,
-      first_user_item_id TEXT, final_agent_item_id TEXT, rollout_ordinal INTEGER);
+      first_user_item_id TEXT, final_agent_item_id TEXT, rollout_ordinal INTEGER, rollout_end_byte_offset INTEGER);
     CREATE TABLE thread_items(thread_id TEXT, turn_id TEXT, item_id TEXT, item_type TEXT, item_json TEXT, rollout_ordinal INTEGER);
     PRAGMA wal_checkpoint(TRUNCATE);`);
   const id = randomUUID();
@@ -29,7 +29,7 @@ test('desktop mode reads a scoped WAL snapshot, opens native links, and keeps so
   const row = state.prepare("insert into threads values (?, ?, 0, ?, '', '', 1, null, null)");
   row.run(id, cwd, '已保存的桌面会话');
   row.run(unrelated, join(cwd, 'other'), '不可读取的范围');
-  history.prepare("insert into thread_turns values (?, 'question-1', 'completed', 1, 'u1', 'a1', 1)").run(id);
+  history.prepare("insert into thread_turns values (?, 'question-1', 'completed', 1, 'u1', 'a1', 1, 100)").run(id);
   const item = history.prepare("insert into thread_items values (?, 'question-1', ?, ?, ?, ?)");
   item.run(id, 'u1', 'userMessage', JSON.stringify({ type: 'userMessage', content: [{ type: 'text', text: '验证桌面历史' }] }), 1);
   item.run(id, 'a1', 'agentMessage', JSON.stringify({ type: 'agentMessage', text: '从真实格式的 SQLite 快照读取' }), 2);
@@ -42,6 +42,7 @@ test('desktop mode reads a scoped WAL snapshot, opens native links, and keeps so
   const workspace = await fetch(app.url + '/api/workspace').then((response) => response.json());
   assert.equal(workspace.threads.length, 1, JSON.stringify(workspace));
   assert.equal(workspace.threads[0].desktopUrl, 'codex://threads/' + id);
+  assert.equal(workspace.threads[0].canFork, false);
   assert.equal(workspace.threads[0].turns[0].prompt, '验证桌面历史');
   const detail = await fetch(app.url + '/api/turn?thread=' + id + '&turn=question-1').then((response) => response.json());
   assert.equal(detail.answer, '从真实格式的 SQLite 快照读取');
@@ -49,6 +50,6 @@ test('desktop mode reads a scoped WAL snapshot, opens native links, and keeps so
     method: 'POST', headers: { origin: app.url, 'content-type': 'application/json' },
     body: JSON.stringify({ threadId: id, turnId: 'question-1' })
   });
-  assert.equal(reject.status, 400);
+  assert.equal(reject.status, 409);
   assert.deepEqual(await fingerprint(), before);
 });

@@ -18,7 +18,8 @@ export function projectWorkspace(threads, state, provider) {
     const inheritedCount = anchor?.inheritedCount ?? 0;
     return {
       id: thread.id, name: thread.name, cwd: thread.cwd, updated: thread.updated,
-      source: thread.source, archived: Boolean(thread.archived),
+      source: thread.source, archived: Boolean(thread.archived), canFork: thread.canFork ?? provider.capabilities.fork,
+      canSend: thread.canSend ?? provider.capabilities.send, canArchive: thread.canArchive ?? provider.capabilities.archive,
       status: thread.status ?? 'idle', parent: anchor?.threadId ?? thread.parent ?? null,
       anchor, inheritedCount, totalTurns: thread.turns.length, context: thread.context ?? null,
       focus: state.focus[thread.id] ?? { enabled: false, preset: 'implementation', notes: '' },
@@ -26,7 +27,7 @@ export function projectWorkspace(threads, state, provider) {
       turns: thread.turns.slice(inheritedCount).map((turn, index) => ({
         id: turn.id, number: inheritedCount + index + 1, status: turn.status, time: turn.time,
         prompt: preview(turn.prompt, 104), excerpt: preview(turn.answer, 126),
-        tools: turn.tools?.length ?? 0, compacted: Boolean(turn.compacted)
+        tools: turn.tools?.length ?? 0, compacted: Boolean(turn.compacted), canFork: turn.canFork !== false
       }))
     };
   });

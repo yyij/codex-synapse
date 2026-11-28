@@ -1,10 +1,43 @@
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { constants, createReadStream } from 'node:fs';
+import { copyFile, lstat, readFile, rename, stat, unlink } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { projectDirectory } from './store.mjs';
 import { preview } from './projection.mjs';
 
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+
+async function prefixHash(path, count) {
+  const hash = createHash('sha256');
+  if (count > 0) for await (const chunk of createReadStream(path, { end: count - 1 })) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function retainRolloutPrefix(snapshot, destination) {
+  try {
+    await copyFile(snapshot, destination, constants.COPYFILE_EXCL);
+    return;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const existing = await lstat(destination);
+  if (!existing.isFile() || existing.isSymbolicLink()) throw new Error('隔离区的源副本不是普通文件');
+  const candidate = await stat(snapshot);
+  const shared = Math.min(existing.size, candidate.size);
+  const hashes = await Promise.all([prefixHash(snapshot, shared), prefixHash(destination, shared)]);
+  if (hashes[0] !== hashes[1]) throw new Error('桌面版本与已保存分支的来源不同。可改用交接稿开新会话');
+  if (candidate.size <= existing.size) return;
+  const staged = destination + '.' + randomUUID() + '.tmp';
+  try {
+    await copyFile(snapshot, staged, constants.COPYFILE_EXCL);
+    await rename(staged, destination);
+  } catch (error) {
+    await unlink(staged).catch(() => {});
+    throw error;
+  }
+}
 
 export function codexEnvironment(home, temp) {
   const inherited = new Set([
@@ -13,13 +46,13 @@ export function codexEnvironment(home, temp) {
   ]);
   return {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => inherited.has(key.toLowerCase()))),
-    CODEX_HOME: home, TMP: temp, TEMP: temp, TMPDIR: temp
+    CODEX_HOME: home, TMP: temp, TEMP: temp, TMPDIR: temp, NO_PROXY: 'localhost,127.0.0.1,::1'
   };
 }
 
-export async function connectCodex({ root, home, temp, executable = 'codex', onEvent = () => {}, onDiagnostic }) {
+export async function connectCodex({ root, home, temp, executable = 'codex', onEvent = () => {}, onDiagnostic, experimental = false }) {
   const env = codexEnvironment(home, temp);
-  if (onDiagnostic) env.RUST_LOG = 'codex_core=debug,codex_api=debug,codex_app_server=info';
+  if (onDiagnostic) env.RUST_LOG = 'warn,codex_core=debug,codex_api=trace';
   const child = spawn(executable, ['app-server', '--listen', 'stdio://'], {
     cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env
   });
@@ -82,7 +115,10 @@ export async function connectCodex({ root, home, temp, executable = 'codex', onE
     write({ id, method, params });
   });
   try {
-    await request('initialize', { clientInfo: { name: 'codex_synapse', title: 'Codex Synapse', version } });
+    await request('initialize', {
+      clientInfo: { name: 'codex_synapse', title: 'Codex Synapse', version },
+      ...(experimental ? { capabilities: { experimentalApi: true } } : {})
+    });
     write({ method: 'initialized' });
   } catch (error) {
     child.kill();
@@ -134,14 +170,16 @@ async function pages(rpc, method, params) {
   return data;
 }
 
-export async function isolatedProvider(root, store, { model, executable, runtimeDirectory = '.runtime', onDiagnostic } = {}) {
+export async function isolatedProvider(root, store, {
+  model, executable, runtimeDirectory = '.runtime', onDiagnostic, experimental = false
+} = {}) {
   const [home, temp] = await Promise.all([
     projectDirectory(root, runtimeDirectory + '/codex-home'),
     projectDirectory(root, runtimeDirectory + '/codex-tmp')
   ]);
   const contexts = new Map();
   const rpc = await connectCodex({
-    root, home, temp, executable, onDiagnostic,
+    root, home, temp, executable, onDiagnostic, experimental,
     onEvent(method, data) {
       if (method === 'thread/tokenUsage/updated' && data?.threadId) {
         contexts.set(data.threadId, { usage: data.tokenUsage, time: Date.now() });
@@ -163,6 +201,14 @@ export async function isolatedProvider(root, store, { model, executable, runtime
     return thread;
   };
   const safeTurn = { cwd: root, approvalPolicy: 'never', sandbox: 'read-only' };
+  const fork = async ({ threadId, turnId, path }) => {
+    const { thread } = await rpc.request('thread/fork', {
+      threadId, lastTurnId: turnId, ...(path ? { path } : {}), ...safeTurn, excludeTurns: true, ...(model ? { model } : {})
+    });
+    const anchor = { threadId, turnId };
+    await store.change((state) => { state.anchors[thread.id] = anchor; });
+    return { id: thread.id, anchor };
+  };
   return {
     mode: 'isolated',
     capabilities: { fork: true, archive: true, create: true, send: Boolean(model), desktop: false, model: model ?? null },
@@ -194,12 +240,21 @@ export async function isolatedProvider(root, store, { model, executable, runtime
       await readThread(threadId);
       const turn = (await readTurns(threadId)).find((candidate) => candidate.id === turnId);
       if (turn?.status !== 'completed') throw new Error('请选择已完成的轮次');
-      const { thread } = await rpc.request('thread/fork', {
-        threadId, lastTurnId: turnId, ...safeTurn, excludeTurns: true, ...(model ? { model } : {})
-      });
-      const anchor = { threadId, turnId };
-      await store.change((state) => { state.anchors[thread.id] = anchor; });
-      return { id: thread.id, anchor };
+      return fork({ threadId, turnId });
+    },
+    async retainSource(verifiedCopy) {
+      const name = basename(verifiedCopy);
+      if (!/^rollout-[a-z\dT:-]+\.jsonl$/i.test(name)) throw new Error('会话文件名与 Codex 格式不匹配');
+      const parts = name.slice(8, 18).split('-');
+      if (parts.length !== 3 || parts.some((value) => !/^\d+$/.test(value))) throw new Error('会话文件名没有有效的日期');
+      const sessions = await projectDirectory(root, [runtimeDirectory, 'codex-home', 'sessions', ...parts].join('/'));
+      const source = join(sessions, name);
+      // Paginated children read their inherited items from this local source.
+      await retainRolloutPrefix(verifiedCopy, source);
+      return source;
+    },
+    async importFork(threadId, turnId, verifiedCopy) {
+      return fork({ threadId, turnId, path: await this.retainSource(verifiedCopy) });
     },
     async create(name, prompt) {
       if (prompt && !model) throw new Error('先为隔离模式设置模型并登录，再发送交接内容');

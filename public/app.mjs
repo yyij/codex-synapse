@@ -187,8 +187,8 @@ function renderDetail() {
   const inherited = thread.anchor
     ? ' · 继承 ' + thread.inheritedCount + ' 轮'
     : (thread.parent ? ' · 分叉轮次未知' : '');
-  const canFork = turn?.status === 'completed' && !thread.archived && workspace.capabilities.fork;
-  const canSend = !thread.archived && workspace.capabilities.send;
+  const canFork = turn?.status === 'completed' && turn.canFork && !thread.archived && thread.canFork;
+  const canSend = !thread.archived && thread.canSend;
   const desktop = thread.desktopUrl && /^codex:\/\/threads\/[0-9a-f-]+$/i.test(thread.desktopUrl);
   root.innerHTML =
     '<div class="detail-head"><div class="detail-label"><i class="dot ' + (thread.parent ? 'teal' : 'indigo') +
@@ -204,7 +204,7 @@ function renderDetail() {
     (canFork ? '<button class="button primary" data-action="fork">↳ 从这里分支</button>' : '') +
     (canSend ? '<button class="button" data-action="send">继续会话</button>' : '') +
     (desktop ? '<a class="button" href="' + escape(thread.desktopUrl) + '">在 Codex 打开 ↗</a>' : '') +
-    (workspace.capabilities.archive ? '<button class="button" data-action="archive">' + menu + '</button>' : '') +
+    (thread.canArchive ? '<button class="button" data-action="archive">' + menu + '</button>' : '') +
     '</div>';
   if (detailTab === 'context') {
     renderContext(node);
@@ -242,7 +242,7 @@ function fillDetail(body, node) {
     '<div><h3>用户提问</h3><div class="prompt-box">' + escape(body.prompt || node.turn.prompt) + '</div></div>' +
     '<div><h3>Codex 回复</h3><div id="response-text" class="response-text">' + escape(body.answer) + '</div></div>' +
     warning + '<div class="field-inline">' +
-    (workspace.capabilities.send && !node.thread.archived ? '<button class="source-link" data-action="quote">引用选中文字追问</button>' : '') +
+    (node.thread.canSend && !node.thread.archived ? '<button class="source-link" data-action="quote">引用选中文字追问</button>' : '') +
     (children ? '<button class="source-link" data-action="fold">' + (folded.has(node.key) ? '展开后续轮次' : '折叠后续轮次') + '</button>' : '') +
     '</div>';
 }
@@ -319,7 +319,7 @@ function openSend(node, text = '') {
     escape(text) + '</textarea></label>', '发送', async (data) => {
     const result = await api('/send', { threadId: node.thread.id, prompt: data.get('prompt') });
     await showResult(result.id, '消息已发送', result.turnId);
-    if (workspace.mode === 'isolated') scheduleActiveRefresh();
+    if (workspace.mode !== 'demo') scheduleActiveRefresh();
   });
 }
 
@@ -365,9 +365,12 @@ $('inspector').addEventListener('click', (event) => {
     renderDetail();
   }
   if (action === 'fork') {
+    const fromDesktop = thread.source === 'desktop';
     modal('从第 ' + turn.number + ' 轮创建分支',
       '<p>继承「' + escape(thread.name) + '」到这一轮的历史。工作目录为 ' +
-      escape(thread.cwd) + '，文件仍是当前版本。</p>', '创建分支', async () => {
+      escape(thread.cwd) + '，文件仍是当前版本。</p>' +
+      (fromDesktop ? '<p>截至此轮的来源副本和新会话都保存在 Synapse 的隔离区。隔离区使用本项目作为运行目录。</p>' : ''),
+      '创建分支', async () => {
         const result = await api('/fork', { threadId: thread.id, turnId: turn.id });
         await showResult(result.id, '已创建分支');
       });
@@ -434,7 +437,7 @@ function renderOverview() {
     (brief ? '<label class="field">交接稿<textarea id="brief-text" style="min-height:245px" maxlength="14000">' + escape(briefText) +
       '</textarea></label><div>' + brief.sources.map((source, i) => '<button class="source-link" data-brief-source="' + i +
       '">' + escape(source.label) + '</button>').join(' · ') + '</div><div class="field-inline"><button class="button" id="copy-brief">复制交接稿</button>' +
-      (workspace.capabilities.send ? '<button class="button subtle" id="handoff">带交接稿开新会话</button>' : '') + '</div>' : '') +
+      (workspace.capabilities.send && workspace.capabilities.create ? '<button class="button subtle" id="handoff">带交接稿开新会话</button>' : '') + '</div>' : '') +
     '</section><section class="overview-panel"><h2>已确认的项目决定</h2><form id="decision-form" class="field">' +
     '<div class="field-inline"><input id="decision-text" maxlength="1000" placeholder="记录一项已确认的决定" required>' +
     '<button type="submit" class="button">记录</button></div></form><ul class="decision-list">' +

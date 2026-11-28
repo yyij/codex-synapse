@@ -63,7 +63,7 @@ export async function start(options = {}) {
   const store = await openStore(join(directory, mode + '.json'));
   const provider = mode === 'demo' ? demoProvider(store) :
     mode === 'isolated' ? await isolatedProvider(root, store, options) :
-    await (await import('./desktop.mjs')).desktopProvider(root, options);
+    await (await import('./desktop.mjs')).desktopProvider(root, store, options);
   const refresh = async () => projectWorkspace(await provider.list(), store.read(), provider);
 
   async function route(request, url) {
@@ -164,9 +164,9 @@ export async function start(options = {}) {
   }
   return {
     url: 'http://127.0.0.1:' + server.address().port,
-    close: () => {
-      provider.close?.();
-      return new Promise((resolve) => server.close(resolve));
+    close: async () => {
+      await provider.close?.();
+      await new Promise((resolve) => server.close(resolve));
     }
   };
 }
