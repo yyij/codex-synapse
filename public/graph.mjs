@@ -1,0 +1,286 @@
+const WIDTH = 224;
+const HEIGHT = 148;
+const STRIDE_X = 264;
+const STRIDE_Y = 196;
+
+export const nodeKey = (threadId, turnId) => threadId + ':' + (turnId ?? 'home');
+
+export function buildGraph(threads, positions = {}) {
+  const nodes = [];
+  const byKey = new Map();
+  const byThread = new Map(threads.map((thread) => [thread.id, thread]));
+  const visited = new Set();
+  const rows = new Map();
+  const edges = [];
+  let row = 0;
+  function place(thread) {
+    if (visited.has(thread.id)) return;
+    visited.add(thread.id);
+    const parent = byThread.get(thread.parent);
+    if (parent) place(parent);
+    const anchor = thread.anchor ? findTurn(thread.anchor.threadId, thread.anchor.turnId) : null;
+    const from = anchor ?? rows.get(parent?.id)?.at(-1);
+    const column = from ? from.column + 1 : 0;
+    const lane = row++;
+    const turns = thread.turns.length ? thread.turns : [null];
+    const items = turns.map((turn, index) => {
+      const key = nodeKey(thread.id, turn?.id);
+      const fixed = positions[key];
+      const item = {
+        key, thread, turn, lane, column: column + index,
+        x: fixed?.x ?? (column + index) * STRIDE_X, y: fixed?.y ?? lane * STRIDE_Y
+      };
+      nodes.push(item);
+      byKey.set(key, item);
+      return item;
+    });
+    rows.set(thread.id, items);
+    if (from) edges.push({ from: from.key, to: items[0].key, kind: anchor ? 'branch' : 'unknown' });
+    for (let index = 1; index < items.length; index++) {
+      edges.push({ from: items[index - 1].key, to: items[index].key, kind: 'follow' });
+    }
+  }
+  function findTurn(threadId, turnId, trail = new Set()) {
+    if (trail.has(threadId)) return undefined;
+    trail.add(threadId);
+    const exact = byKey.get(nodeKey(threadId, turnId));
+    if (exact) return exact;
+    const prior = byThread.get(threadId)?.anchor;
+    return prior ? findTurn(prior.threadId, turnId, trail) : undefined;
+  }
+  for (const thread of threads) place(thread);
+  return { nodes, edges, byKey, rows, findTurn };
+}
+
+const make = (tag, className, value) => {
+  const entry = document.createElement(tag);
+  entry.className = className;
+  if (value != null) entry.textContent = value;
+  return entry;
+};
+
+function makeCard(node) {
+  const card = make('button', 'map-card');
+  card.type = 'button';
+  card.dataset.key = node.key;
+  const top = make('span', 'card-top');
+  const grip = make('span', 'card-grip', '⠿');
+  grip.dataset.grip = 'true';
+  grip.title = '拖动卡片';
+  top.append(make('i', 'dot ' + (node.thread.parent ? 'teal' : 'indigo')),
+    make('span', 'card-thread', node.thread.name), grip);
+  const title = make('span', 'card-title', node.turn?.prompt || (node.turn ? '系统事件' : '等待下一轮'));
+  const excerpt = make('span', 'card-excerpt', node.turn?.excerpt || (node.thread.anchor ? '已继承分叉点前的对话' : '发送消息后将在这里显示'));
+  const foot = make('span', 'card-foot');
+  const flags = [];
+  if (node.turn?.tools) flags.push(node.turn.tools + ' 个工具');
+  if (node.turn?.compacted) flags.push('已压缩');
+  if (node.turn?.status === 'inProgress') flags.push('进行中');
+  foot.append(make('b', '', node.turn ? '第 ' + node.turn.number + ' 轮' : '会话'),
+    make('span', node.turn?.status === 'inProgress' ? 'pending' : '', flags.join(' · ')));
+  card.append(top, title, excerpt, foot);
+  return card;
+}
+
+export function mountGraph(elements, callbacks) {
+  const { viewport, stage, canvas, value } = elements;
+  let graph = { nodes: [], edges: [], byKey: new Map() };
+  let visible = new Set();
+  let selected = null;
+  let mounted = new Map();
+  let frame = 0;
+  let scale = 1;
+  let offset = { x: 0, y: 0 };
+  let drag = null;
+  let skipClick = false;
+  let fitOnRender = true;
+
+  const draw = () => {
+    frame = 0;
+    if (!viewport.clientWidth || !viewport.clientHeight) return;
+    const w = viewport.clientWidth;
+    const h = viewport.clientHeight;
+    const ratio = devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+      canvas.width = Math.round(w * ratio);
+      canvas.height = Math.round(h * ratio);
+      canvas.style.width = w + 'px';
+      canvas.style.height = h + 'px';
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.translate(offset.x, offset.y);
+    ctx.scale(scale, scale);
+    for (const edge of graph.edges) {
+      if (!visible.has(edge.from) || !visible.has(edge.to)) continue;
+      const a = graph.byKey.get(edge.from);
+      const b = graph.byKey.get(edge.to);
+      const sx = a.x + WIDTH;
+      const sy = a.y + HEIGHT / 2;
+      const tx = b.x;
+      const ty = b.y + HEIGHT / 2;
+      if (Math.max(sx, tx) * scale + offset.x < -80 || Math.min(sx, tx) * scale + offset.x > w + 80 ||
+          Math.max(sy, ty) * scale + offset.y < -80 || Math.min(sy, ty) * scale + offset.y > h + 80) continue;
+      const ease = Math.min(135, Math.max(24, (tx - sx) * 0.55));
+      const highlight = edge.to === selected || edge.from === selected;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.bezierCurveTo(sx + ease, sy, tx - ease, ty, tx, ty);
+      ctx.strokeStyle = edge.kind === 'branch' ? '#73b6ad' : highlight ? '#8273e7' : '#aab8d6';
+      ctx.lineWidth = highlight ? 2.1 : 1.5;
+      ctx.setLineDash(edge.kind === 'unknown' ? [5, 5] : []);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(tx - 6, ty - 4);
+      ctx.lineTo(tx, ty);
+      ctx.lineTo(tx - 6, ty + 4);
+      ctx.stroke();
+    }
+    stage.style.transform = 'translate(' + offset.x + 'px,' + offset.y + 'px) scale(' + scale + ')';
+    viewport.style.backgroundPosition = (offset.x % 20) + 'px ' + (offset.y % 20) + 'px';
+    value.value = Math.round(scale * 100) + '%';
+    for (const node of graph.nodes) {
+      let card = mounted.get(node.key);
+      const inView = visible.has(node.key) &&
+        node.x * scale + offset.x < w + 120 && (node.x + WIDTH) * scale + offset.x > -120 &&
+        node.y * scale + offset.y < h + 100 && (node.y + HEIGHT) * scale + offset.y > -100;
+      if (!inView) {
+        if (card && card !== document.activeElement) {
+          card.remove();
+          mounted.delete(node.key);
+        }
+        continue;
+      }
+      if (!card) {
+        card = makeCard(node);
+        mounted.set(node.key, card);
+        stage.append(card);
+      }
+      card.classList.toggle('selected', selected === node.key);
+      card.setAttribute('aria-pressed', selected === node.key ? 'true' : 'false');
+      card.style.transform = 'translate(' + node.x + 'px,' + node.y + 'px)';
+    }
+  };
+  const queue = () => { if (!frame) frame = requestAnimationFrame(draw); };
+  const zoom = (factor, atX = viewport.clientWidth / 2, atY = viewport.clientHeight / 2) => {
+    const target = Math.max(.22, Math.min(2.5, scale * factor));
+    const ratio = target / scale;
+    offset = { x: atX - (atX - offset.x) * ratio, y: atY - (atY - offset.y) * ratio };
+    scale = target;
+    queue();
+  };
+  function fit() {
+    const items = graph.nodes.filter((node) => visible.has(node.key));
+    if (!items.length || !viewport.clientWidth) return;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const node of items) {
+      left = Math.min(left, node.x);
+      top = Math.min(top, node.y);
+      right = Math.max(right, node.x + WIDTH);
+      bottom = Math.max(bottom, node.y + HEIGHT);
+    }
+    scale = Math.max(.22, Math.min(1, (viewport.clientWidth - 68) / (right - left), (viewport.clientHeight - 98) / (bottom - top)));
+    offset = {
+      x: Math.max(30, (viewport.clientWidth - (right - left) * scale) / 2) - left * scale,
+      y: Math.max(32, (viewport.clientHeight - (bottom - top) * scale) / 2 - 14) - top * scale
+    };
+    fitOnRender = false;
+    queue();
+  }
+  function center(key) {
+    const item = graph.byKey.get(key);
+    if (!item) return;
+    offset = {
+      x: viewport.clientWidth / 2 - (item.x + WIDTH / 2) * scale,
+      y: viewport.clientHeight / 2 - (item.y + HEIGHT / 2) * scale
+    };
+    queue();
+  }
+  viewport.addEventListener('click', (event) => {
+    if (skipClick) return;
+    const key = event.target.closest('[data-key]')?.dataset.key;
+    if (key) callbacks.pick(key);
+  });
+  viewport.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 && event.button !== 1) return;
+    const card = event.target.closest('[data-key]');
+    const node = card ? graph.byKey.get(card.dataset.key) : null;
+    if (event.target.closest('.map-controls, .map-legend') || (node && !event.target.closest('[data-grip]') && event.button === 0)) return;
+    skipClick = false;
+    drag = { id: event.pointerId, clientX: event.clientX, clientY: event.clientY, original: node && event.button === 0 ? { x: node.x, y: node.y } : { ...offset }, node: event.button === 0 ? node : null, moved: false };
+    if (event.button === 1) event.preventDefault();
+  });
+  viewport.addEventListener('pointermove', (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.clientX, dy = event.clientY - drag.clientY;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    if (!drag.moved) viewport.setPointerCapture(event.pointerId);
+    drag.moved = true;
+    viewport.classList.add('dragging');
+    if (drag.node) {
+      drag.node.x = drag.original.x + dx / scale;
+      drag.node.y = drag.original.y + dy / scale;
+    } else {
+      offset = { x: drag.original.x + dx, y: drag.original.y + dy };
+    }
+    queue();
+  });
+  const endDrag = (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    if (drag.moved) {
+      skipClick = true;
+      setTimeout(() => { skipClick = false; }, 0);
+      if (drag.node && event.type === 'pointerup') callbacks.move(drag.node);
+      if (drag.node && event.type !== 'pointerup') Object.assign(drag.node, drag.original);
+    }
+    drag = null;
+    viewport.classList.remove('dragging');
+    queue();
+  };
+  viewport.addEventListener('pointerup', endDrag);
+  viewport.addEventListener('pointercancel', endDrag);
+  viewport.addEventListener('pointerleave', (event) => { if (!drag?.moved) endDrag(event); });
+  viewport.addEventListener('wheel', (event) => {
+    if (event.target.closest('.map-controls')) return;
+    event.preventDefault();
+    const factor = event.deltaMode === 1 ? 14 : event.deltaMode === 2 ? viewport.clientHeight : 1;
+    if (event.ctrlKey || event.metaKey) {
+      const rect = viewport.getBoundingClientRect();
+      zoom(Math.exp(-event.deltaY * factor * .0015), event.clientX - rect.left, event.clientY - rect.top);
+    } else {
+      offset.x -= (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * factor;
+      offset.y -= (event.shiftKey ? 0 : event.deltaY) * factor;
+      queue();
+    }
+  }, { passive: false });
+  viewport.addEventListener('keydown', (event) => {
+    if (event.key === '+' || event.key === '=') zoom(1.15);
+    else if (event.key === '-') zoom(1 / 1.15);
+    else if (event.key === '0') fit();
+    else if (event.key === 'f' && selected) center(selected);
+    else if (event.key === 'ArrowRight') offset.x -= 45;
+    else if (event.key === 'ArrowLeft') offset.x += 45;
+    else if (event.key === 'ArrowDown') offset.y -= 45;
+    else if (event.key === 'ArrowUp') offset.y += 45;
+    else return;
+    event.preventDefault();
+    queue();
+  });
+  new ResizeObserver(() => { if (fitOnRender) fit(); queue(); }).observe(viewport);
+  return {
+    fit, center, zoom,
+    select(key) { selected = key; queue(); },
+    update(tree, keys) {
+      if (tree !== graph) {
+        stage.replaceChildren();
+        mounted = new Map();
+      }
+      graph = tree;
+      visible = keys;
+      if (fitOnRender) fit();
+      queue();
+    }
+  };
+}

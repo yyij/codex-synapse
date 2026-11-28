@@ -1,0 +1,40 @@
+# Codex Synapse
+
+本地 Codex 会话地图。按轮次阅读历史，在画布上查看分叉、整理分支重点并制作交接稿。
+
+## 启动
+
+需要 Node.js 22.19 或更高版本。Windows 下在项目目录执行：
+
+```powershell
+node server/main.mjs
+```
+
+打开 [本地会话地图](http://127.0.0.1:4317)。默认演示模式包含三条虚构会话，适合体验分叉、追问、归档、聚焦会话和跨分支交接。这些操作全部使用本地数据。
+
+如果需要连接实际的 Codex App Server：
+
+```powershell
+node server/main.mjs isolated
+```
+
+隔离模式启动项目自己的 App Server。会话和认证目录在项目的 `.runtime/codex-home` 下，临时目录在 `.runtime/codex-tmp`。地图布局、分支锚点、重点和项目决定保存在 `.synapse`。隔离模式的模型发送必须显式配置，在配置前可以读取或创建无消息的会话。
+
+## 当前版本
+
+- 会话与分支图，查找、平移、缩放、拖拽定位、折叠和聚焦。
+- 已确认轮次的分叉锚点。共享历史在地图上出现一次。
+- 轮次和工具详情按需读取。分支有独立的重点预设及补充记录。
+- 项目总览、可追溯的项目决定、可编辑的交接稿和新会话入口。
+- 演示模式与项目隔离模式。与个人桌面会话的接入状态见下方指南。
+
+## 验证
+
+```powershell
+node --test test/*.test.mjs
+node test/browser.mjs
+```
+
+浏览器测试用本机 Chromium（Chrome 或 Edge），采用项目内临时配置和模拟会话。截图放在 `.runtime/qa`。自动化测试不发送模型请求。
+
+[迭代记录](CHANGELOG.md) · [实施路线](docs/roadmap.md) · [Codex 接入与回退指南](docs/codex-rollback.md)

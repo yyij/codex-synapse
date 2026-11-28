@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex Synapse · 会话地图</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="app-bar">
+    <a class="brand" href="/" aria-label="Codex Synapse 首页"><i class="logo" aria-hidden="true"><span></span></i><span>Codex <strong>Synapse</strong></span></a>
+    <span class="brand-divider"></span>
+    <span class="project-label">codex-synapse</span>
+    <nav class="view-tabs" aria-label="工作区视图">
+      <button id="map-tab" class="view-tab active" aria-current="page">会话地图</button>
+      <button id="overview-tab" class="view-tab">项目总览</button>
+    </nav>
+    <div class="app-actions">
+      <span id="mode-badge" class="mode-badge"></span>
+      <button id="refresh" class="icon-button" title="刷新会话" aria-label="刷新会话">↻</button>
+      <button id="new-chat" class="button primary"><span aria-hidden="true">＋</span> 新建会话</button>
+    </div>
+  </header>
+  <main id="map-page" class="workspace">
+    <aside class="sidebar" aria-label="项目会话">
+      <div class="sidebar-head">
+        <span class="section-kicker">工作区</span>
+        <h1>项目会话</h1>
+        <label class="search">
+          <span aria-hidden="true">⌕</span>
+          <input id="search" type="search" placeholder="搜索会话或轮次" autocomplete="off">
+          <kbd>/</kbd>
+        </label>
+      </div>
+      <div id="threads" class="thread-list"></div>
+      <div class="sidebar-foot">
+        <label class="check"><input id="show-archived" type="checkbox"> 显示归档</label>
+        <span id="thread-count"></span>
+      </div>
+    </aside>
+    <section class="map-column" aria-label="会话画布">
+      <div class="map-header">
+        <div>
+          <h2 id="map-title">会话地图</h2>
+          <p id="map-subtitle"></p>
+        </div>
+        <div class="map-actions">
+          <div class="segmented" aria-label="画布范围">
+            <button id="all-scope" class="selected" aria-pressed="true">全工作区</button>
+            <button id="focus-scope" aria-pressed="false">聚焦会话</button>
+          </div>
+          <button id="reflow" class="icon-button" title="自动整理卡片" aria-label="自动整理卡片">⌗</button>
+          <button id="toggle-details" class="icon-button" title="显示或隐藏轮次详情" aria-label="显示或隐藏轮次详情">▤</button>
+        </div>
+      </div>
+      <div id="viewport" class="viewport" tabindex="0" aria-label="会话地图，使用方向键平移，正负键缩放">
+        <canvas id="edges" aria-hidden="true"></canvas>
+        <div id="stage" class="stage"></div>
+        <div id="graph-empty" class="graph-empty" hidden>
+          <div class="empty-glyph" aria-hidden="true">◇</div>
+          <h3>这里还没有可显示的轮次</h3>
+          <p id="graph-empty-message"></p>
+        </div>
+        <div class="map-legend">
+          <span><i class="dot indigo"></i> 独立会话</span>
+          <span><i class="dot teal"></i> 分支</span>
+        </div>
+        <div class="map-controls" aria-label="缩放控制">
+          <button id="center-graph" title="适配所有卡片" aria-label="适配所有卡片">⌖</button>
+          <span class="control-divider"></span>
+          <button id="zoom-out" title="缩小" aria-label="缩小">−</button>
+          <output id="zoom-value">100%</output>
+          <button id="zoom-in" title="放大" aria-label="放大">＋</button>
+        </div>
+        <div class="canvas-hint">拖动空白平移 <span>·</span> Ctrl + 滚轮缩放</div>
+      </div>
+    </section>
+    <aside class="inspector" id="inspector" aria-label="轮次详情"></aside>
+  </main>
+  <main id="overview-page" class="overview" hidden></main>
+  <dialog id="dialog" class="modal"><div id="dialog-content"></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
