@@ -5,14 +5,13 @@ const STRIDE_Y = 196;
 
 export const nodeKey = (threadId, turnId) => threadId + ':' + (turnId ?? 'home');
 
-export function buildGraph(threads, positions = {}) {
+export function buildGraph(threads, positions = {}, lanes = new Map()) {
   const nodes = [];
   const byKey = new Map();
   const byThread = new Map(threads.map((thread) => [thread.id, thread]));
   const visited = new Set();
   const rows = new Map();
   const edges = [];
-  let row = 0;
   function place(thread) {
     if (visited.has(thread.id)) return;
     visited.add(thread.id);
@@ -21,7 +20,8 @@ export function buildGraph(threads, positions = {}) {
     const anchor = thread.anchor ? findTurn(thread.anchor.threadId, thread.anchor.turnId) : null;
     const from = anchor ?? rows.get(parent?.id)?.at(-1);
     const column = from ? from.column + 1 : 0;
-    const lane = row++;
+    if (!lanes.has(thread.id)) lanes.set(thread.id, lanes.size);
+    const lane = lanes.get(thread.id);
     const turns = thread.turns.length ? thread.turns : [null];
     const items = turns.map((turn, index) => {
       const key = nodeKey(thread.id, turn?.id);
@@ -284,6 +284,7 @@ export function mountGraph(elements, callbacks) {
   return {
     fit, center, readable, zoom,
     getCamera() { return { ...offset, scale }; },
+    isDragging() { return drag !== null; },
     restoreCamera(camera) {
       scale = camera.scale;
       offset = { x: camera.x, y: camera.y };

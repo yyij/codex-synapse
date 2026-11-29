@@ -12,7 +12,7 @@ const presets = {
 };
 let workspace;
 let graph;
-let version = 0;
+let refreshEpoch = 0;
 let selected;
 let selectedThread;
 let scope = 'all';
@@ -35,6 +35,11 @@ let managerTask = 'summary';
 let managerPrompt = '';
 let viewTimer;
 let matchingCards = [];
+let lastDesktopSync;
+let desktopSyncError;
+let lastDesktopCheck = 0;
+let desktopRefreshing = false;
+const lanes = new Map();
 const selectedBriefThreads = new Set();
 const folded = new Set();
 const formatDate = (time) => time ? new Intl.DateTimeFormat('zh-CN', {
@@ -94,7 +99,7 @@ function allowedThreads() {
 }
 
 function refreshGraph() {
-  graph = buildGraph(allowedThreads(), workspace.layout);
+  graph = buildGraph(allowedThreads(), workspace.layout, lanes);
   renderGraph();
 }
 
@@ -206,6 +211,29 @@ function forThread(threadId) {
   return graph?.rows.get(threadId)?.at(-1)?.key;
 }
 
+function updateRoundActions(node) {
+  if (!node) return;
+  const latest = graph.rows.get(node.thread.id)?.at(-1);
+  $('latest-round').hidden = !latest?.turn || latest.key === node.key;
+  const fold = $('fold-round');
+  if (fold) fold.hidden = !graph.edges.some((edge) => edge.from === node.key);
+}
+
+function detailState() {
+  const node = graph?.byKey.get(selected);
+  if (!node) return '';
+  const { thread, turn } = node;
+  return JSON.stringify([
+    node.key, turn, thread.name, thread.anchor, thread.archived, thread.canFork, thread.canSend, thread.canArchive,
+    thread.canSend ? thread.status : null, thread.desktopUrl,
+    detailTab === 'context' ? [thread.cwd, thread.context, thread.focus] : canQuote()
+  ]);
+}
+
+function canQuote() {
+  return workspace.threads.some((thread) => thread.canSend && !thread.archived && thread.status !== 'active');
+}
+
 function componentButton(tab, label) {
   return '<button data-detail-tab="' + tab + '" class="' + (detailTab === tab ? 'selected' : '') +
     '" aria-pressed="' + String(detailTab === tab) + '">' + label + '</button>';
@@ -231,6 +259,7 @@ function renderDetail() {
   root.innerHTML =
     '<div class="detail-head"><div class="detail-label"><i class="dot ' + (thread.parent ? 'teal' : 'indigo') +
     '"></i> ' + (turn ? '第 ' + turn.number + ' 轮' : '会话') +
+    '<button class="source-link" id="latest-round" data-action="latest" hidden>查看最新一轮 ↓</button>' +
     '<button class="icon-button" data-action="close" aria-label="关闭详情">×</button></div>' +
     '<h2>' + escape(headline) + '</h2><p>' + escape(thread.name + inherited) +
     (turn?.time ? ' · ' + escape(formatDate(turn.time)) : '') + '</p></div>' +
@@ -246,6 +275,7 @@ function renderDetail() {
     (thread.source === 'isolated' ? '<button class="button" data-action="resume-command">复制 Codex 恢复命令</button>' : '') +
     (thread.canArchive ? '<button class="button" data-action="archive">' + menu + '</button>' : '') +
     '</div>';
+  updateRoundActions(node);
   if (detailTab === 'context') {
     renderContext(node);
     return;
@@ -270,22 +300,24 @@ function renderDetail() {
 }
 
 function fillDetail(body, node) {
-  const warning = body.more ? '<p class="muted small">已显示前 50 个条目。</p>' : '';
+  const warning = body.more ? '<p class="muted small">' + (node.thread.source === 'desktop'
+    ? '还有更多记录，可在 Codex 中查看原会话。' : '已显示前 50 个条目。') + '</p>' : '';
   if (detailTab === 'tools') {
     $('detail-body').innerHTML = body.tools?.map((tool) => '<details class="tool-entry"><summary>' +
       escape(tool.name) + '</summary><pre class="output">' + escape(tool.detail || tool.status) +
       '</pre></details>').join('') + warning || '<p class="muted">此轮没有已记录的工具过程。</p>';
     return;
   }
-  const children = graph.edges.some((edge) => edge.from === node.key);
   $('detail-body').innerHTML =
     '<div><h3>用户提问</h3><div class="prompt-box">' + escape(body.prompt || node.turn.prompt) + '</div></div>' +
     '<div><h3>Codex 回复</h3><div id="response-text" class="response-text">' + escape(body.answer) + '</div></div>' +
     warning + '<div class="field-inline">' +
-    (workspace.threads.some((thread) => thread.canSend && !thread.archived && thread.status !== 'active')
+    (canQuote()
       ? '<button class="source-link" data-action="quote">引用选中文字</button>' : '') +
-    (children ? '<button class="source-link" data-action="fold">' + (folded.has(node.key) ? '展开后续轮次' : '折叠后续轮次') + '</button>' : '') +
+    '<button class="source-link" id="fold-round" data-action="fold" hidden>' +
+    (folded.has(node.key) ? '展开后续轮次' : '折叠后续轮次') + '</button>' +
     '</div>';
+  updateRoundActions(node);
 }
 
 function renderContext(node) {
@@ -413,6 +445,10 @@ $('inspector').addEventListener('click', (event) => {
   if (!node || !action) return;
   const { thread, turn } = node;
   if (action === 'close') setDetails(false);
+  if (action === 'latest') {
+    const latest = graph.rows.get(thread.id)?.at(-1);
+    if (latest?.turn) openSource({ threadId: thread.id, turnId: latest.turn.id });
+  }
   if (action === 'send') openSend(node);
   if (action === 'resume-command') {
     navigator.clipboard.writeText('node server/codex-local.mjs resume ' + thread.id)
@@ -707,16 +743,31 @@ $('overview-page').addEventListener('click', (event) => {
 });
 
 async function refresh({ quiet = false } = {}) {
-  const stamp = ++version;
-  const response = await api('/workspace');
-  if (stamp !== version) return;
-  if (quiet && workspace && JSON.stringify(response) === JSON.stringify(workspace)) return;
+  const stamp = ++refreshEpoch;
+  const response = await api('/workspace').catch((error) => {
+    if (stamp === refreshEpoch && workspace?.mode === 'desktop') {
+      desktopSyncError = error.message;
+      updateDesktopBadge();
+    }
+    throw error;
+  });
+  if (stamp !== refreshEpoch) return;
+  if (response.mode === 'desktop') {
+    lastDesktopSync = Date.now();
+    desktopSyncError = undefined;
+  }
+  if (quiet && workspace && ((response.mode === 'desktop' && !canApplyRefresh()) ||
+      JSON.stringify(response) === JSON.stringify(workspace))) {
+    if (response.mode === 'desktop') updateDesktopBadge();
+    return;
+  }
   const firstLoad = workspace == null;
+  const previousDetail = quiet ? detailState() : null;
   workspace = response;
-  detailCache = undefined;
   const badge = $('mode-badge');
   badge.textContent = { demo: '演示模式', isolated: '项目隔离模式', desktop: '桌面只读' }[workspace.mode];
   badge.title = 'Codex Synapse v' + workspace.version;
+  if (workspace.mode === 'desktop') updateDesktopBadge();
   const projectLabel = $('project-label');
   if (workspace.workspacePath) {
     projectLabel.title = workspace.workspacePath;
@@ -738,7 +789,7 @@ async function refresh({ quiet = false } = {}) {
     for (const key of workspace.preferences.folded ?? []) folded.add(key);
     selected = workspace.preferences.selected;
     scope = workspace.preferences.scope ?? 'all';
-    graph = buildGraph(allowedThreads(), workspace.layout);
+    graph = buildGraph(allowedThreads(), workspace.layout, lanes);
     selectedThread = graph.byKey.get(selected)?.thread.id;
     setScope(scope);
   } else {
@@ -752,7 +803,12 @@ async function refresh({ quiet = false } = {}) {
     renderGraph();
     graphControl.readable(selected);
   }
-  if (details) renderDetail();
+  if (!quiet || previousDetail !== detailState()) {
+    detailCache = undefined;
+    if (details) renderDetail();
+  } else if (details) {
+    updateRoundActions(graph.byKey.get(selected));
+  }
   if (firstLoad) saveView();
   if (view === 'overview') renderOverview();
 }
@@ -888,15 +944,36 @@ if (desktopWindow) {
   });
 }
 refresh().catch(reportError);
-let lastDesktopCheck = 0;
-function refreshDesktop() {
-  if (workspace?.mode === 'desktop' && !document.hidden && !$('dialog').open &&
-      !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) &&
-      Date.now() - lastDesktopCheck >= 900) {
-    lastDesktopCheck = Date.now();
-    refresh({ quiet: true }).catch(reportError);
+
+function canApplyRefresh() {
+  const active = document.activeElement;
+  const selection = window.getSelection();
+  return !$('dialog').open && !graphControl.isDragging() &&
+    (active === $('search') || !active?.matches('input:not([type=checkbox]), textarea, select, [contenteditable=true]')) &&
+    !($('decision-text')?.value && view === 'overview') &&
+    (selection?.isCollapsed !== false || !$('inspector').contains(selection.anchorNode));
+}
+
+function updateDesktopBadge() {
+  const badge = $('mode-badge');
+  badge.textContent = desktopSyncError ? '桌面同步待重试' : '桌面只读';
+  badge.classList.toggle('sync-error', Boolean(desktopSyncError));
+  badge.title = (desktopSyncError ? desktopSyncError + '\n' : '') +
+    (lastDesktopSync ? '上次读取 Codex 记录 ' + new Date(lastDesktopSync).toLocaleTimeString('zh-CN') + '\n' : '') +
+    'Codex Synapse v' + workspace.version;
+}
+
+async function refreshDesktop() {
+  if (workspace?.mode !== 'desktop' || document.hidden || desktopRefreshing ||
+      !canApplyRefresh() || Date.now() - lastDesktopCheck < 900) return;
+  lastDesktopCheck = Date.now();
+  desktopRefreshing = true;
+  try {
+    await refresh({ quiet: true }).catch(() => {});
+  } finally {
+    desktopRefreshing = false;
   }
 }
-setInterval(refreshDesktop, 8000);
+setInterval(refreshDesktop, 4000);
 window.addEventListener('focus', refreshDesktop);
 document.addEventListener('visibilitychange', refreshDesktop);

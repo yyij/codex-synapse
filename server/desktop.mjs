@@ -10,7 +10,7 @@ import { isolatedProvider, normalizeTurn } from './codex.mjs';
 import { preview } from './projection.mjs';
 
 const desktopId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-const systemItems = new Set(['contextCompaction', 'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch']);
+const toolTypes = "('commandExecution','fileChange','mcpToolCall','dynamicToolCall','webSearch')";
 const fingerprint = async (file) => {
   try {
     const value = await stat(file, { bigint: true });
@@ -150,7 +150,7 @@ export async function desktopProvider(root, store, options = {}) {
         const select = db.prepare(`SELECT t.turn_id, t.status, t.started_at, t.rollout_end_byte_offset,
           (SELECT item_json FROM thread_items WHERE thread_id=t.thread_id AND item_id=t.first_user_item_id AND length(item_json)<65536 LIMIT 1) AS question,
           (SELECT item_json FROM thread_items WHERE thread_id=t.thread_id AND item_id=t.final_agent_item_id AND length(item_json)<65536 LIMIT 1) AS answer,
-          (SELECT count(*) FROM thread_items WHERE thread_id=t.thread_id AND turn_id=t.turn_id AND item_type IN ('commandExecution','fileChange','mcpToolCall','dynamicToolCall','webSearch')) AS tools,
+          (SELECT count(*) FROM thread_items WHERE thread_id=t.thread_id AND turn_id=t.turn_id AND item_type IN ${toolTypes}) AS tools,
           EXISTS(SELECT 1 FROM thread_items WHERE thread_id=t.thread_id AND turn_id=t.turn_id AND item_type='contextCompaction') AS compacted
           FROM thread_turns t WHERE t.thread_id = ? ORDER BY t.rollout_ordinal`);
         return new Map(valid.map(({ id }) => [id, select.all(id).map((row) => {
@@ -239,10 +239,28 @@ export async function desktopProvider(root, store, options = {}) {
       const turn = thread?.turns.find((entry) => entry.id === turnId);
       if (!turn) return undefined;
       return withDesktopSnapshot(historyFile, scratch, (db) => {
-        const rows = db.prepare(`SELECT item_json, item_type FROM thread_items
-          WHERE thread_id = ? AND turn_id = ? AND length(item_json) < 524288 ORDER BY rollout_ordinal LIMIT 51`).all(turn.origin ?? threadId, turnId);
-        const display = rows.slice(0, 50).filter((row) => systemItems.has(row.item_type) || ['userMessage', 'agentMessage'].includes(row.item_type));
-        return { ...normalizeTurn({ id: turnId, status: turn.status, startedAt: turn.time / 1000, items: jsonItems(display) }), more: rows.length > 50 };
+        const origin = turn.origin ?? threadId;
+        const messages = db.prepare(`WITH first_messages AS (
+          SELECT item_id, item_json, rollout_ordinal FROM thread_items
+          WHERE thread_id = ? AND turn_id = ? AND length(item_json) < 524288
+            AND (item_type = 'userMessage' OR (item_type = 'agentMessage'
+              AND CASE WHEN json_valid(item_json) THEN json_extract(item_json, '$.phase') IS NOT 'commentary' END))
+          ORDER BY rollout_ordinal LIMIT 51
+        ), endpoints AS (
+          SELECT i.item_id, i.item_json, i.rollout_ordinal FROM thread_turns t
+          JOIN thread_items i ON i.thread_id = t.thread_id AND i.turn_id = t.turn_id
+            AND i.item_id IN (t.first_user_item_id, t.final_agent_item_id)
+          WHERE t.thread_id = ? AND t.turn_id = ? AND length(i.item_json) < 524288
+        )
+        SELECT * FROM first_messages UNION SELECT * FROM endpoints ORDER BY rollout_ordinal`).all(origin, turnId, origin, turnId);
+        const tools = db.prepare(`SELECT item_json FROM thread_items
+          WHERE thread_id = ? AND turn_id = ? AND item_type IN ${toolTypes}
+            AND length(item_json) < 524288 ORDER BY rollout_ordinal LIMIT 51`).all(origin, turnId);
+        const items = jsonItems([...messages, ...tools.slice(0, 50)]);
+        return {
+          ...normalizeTurn({ id: turnId, status: turn.status, startedAt: turn.time / 1000, items }),
+          compacted: turn.compacted, more: tools.length > 50 || messages.length > 50
+        };
       });
     },
     async fork(threadId, turnId) {

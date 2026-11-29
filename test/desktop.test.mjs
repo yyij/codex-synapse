@@ -33,7 +33,13 @@ test('desktop mode reads a scoped WAL snapshot, opens native links, and keeps so
   history.prepare("insert into thread_turns values (?, 'question-1', 'completed', 1, 'u1', 'a1', 1, 100)").run(id);
   const item = history.prepare("insert into thread_items values (?, 'question-1', ?, ?, ?, ?)");
   item.run(id, 'u1', 'userMessage', JSON.stringify({ type: 'userMessage', content: [{ type: 'text', text: '验证桌面历史' }] }), 1);
-  item.run(id, 'a1', 'agentMessage', JSON.stringify({ type: 'agentMessage', text: '从真实格式的 SQLite 快照读取' }), 2);
+  item.run(id, 'comment', 'agentMessage', JSON.stringify({ type: 'agentMessage', phase: 'commentary', text: '进度消息' }), 2);
+  for (let index = 0; index < 55; index++) {
+    item.run(id, 'tool-' + index, 'commandExecution',
+      JSON.stringify({ type: 'commandExecution', command: 'fixture-command-' + index }), index + 3);
+  }
+  item.run(id, 'compact', 'contextCompaction', JSON.stringify({ type: 'contextCompaction' }), 58);
+  item.run(id, 'a1', 'agentMessage', JSON.stringify({ type: 'agentMessage', text: '从真实格式的 SQLite 快照读取' }), 59);
   const fingerprint = async () => Promise.all([stateFile, historyFile, stateFile + '-wal', historyFile + '-wal',
     stateFile + '-shm', historyFile + '-shm']
     .map(async (file) => createHash('sha256').update(await readFile(file)).digest('hex')));
@@ -46,8 +52,14 @@ test('desktop mode reads a scoped WAL snapshot, opens native links, and keeps so
   assert.equal(workspace.threads[0].desktopUrl, 'codex://threads/' + id);
   assert.equal(workspace.threads[0].canFork, false);
   assert.equal(workspace.threads[0].turns[0].prompt, '验证桌面历史');
+  assert.equal(workspace.threads[0].turns[0].tools, 55);
   const detail = await fetch(app.url + '/api/turn?thread=' + id + '&turn=question-1').then((response) => response.json());
+  assert.equal(detail.prompt, '验证桌面历史');
   assert.equal(detail.answer, '从真实格式的 SQLite 快照读取');
+  assert.equal(detail.tools.length, 50);
+  assert.equal(detail.tools.at(-1).name, 'fixture-command-49');
+  assert.equal(detail.compacted, true);
+  assert.equal(detail.more, true);
   const reject = await fetch(app.url + '/api/fork', {
     method: 'POST', headers: { origin: app.url, 'content-type': 'application/json' },
     body: JSON.stringify({ threadId: id, turnId: 'question-1' })

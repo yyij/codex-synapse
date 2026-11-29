@@ -48,6 +48,7 @@ h1, h2, h3, p { margin: 0; }
 .mode-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #6481bc; }
 .mode-badge.isolated::before { background: #20a077; }
 .mode-badge.desktop::before { background: #9d77cd; }
+.mode-badge.sync-error::before { background: #bd6226; }
 #mobile-sessions { display: none; }
 .desktop-workspace { display: none; }
 .native-window .app-bar {
@@ -170,6 +171,8 @@ input[type="checkbox"] { accent-color: var(--indigo); }
 .detail-head { padding: 20px 16px 12px; display: grid; gap: 8px; }
 .detail-label { display: flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 700; color: var(--indigo); }
 .detail-label .icon-button { margin-left: auto; width: 27px; min-height: 27px; }
+.detail-label .source-link { margin-left: auto; white-space: nowrap; }
+.detail-label .source-link:not([hidden]) + .icon-button { margin-left: 0; }
 .detail-head h2 { font-size: 17px; line-height: 1.4; }
 .detail-head p { color: var(--muted); font-size: 11px; line-height: 1.55; }
 .detail-tabbar { display: flex; gap: 12px; border-bottom: 1px solid var(--line); padding: 0 16px; }

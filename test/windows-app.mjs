@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -19,21 +19,49 @@ const qa = join(root, '.runtime/qa');
 const historyHome = join(scratch, 'desktop-fixture');
 const runtime = join(scratch, '.runtime/windows-app');
 const fixtureThread = randomUUID();
+const otherThread = randomUUID();
 await mkdir(historyHome, { recursive: true });
 await mkdir(qa, { recursive: true });
-const state = new DatabaseSync(join(historyHome, 'state_5.sqlite'));
+const stateFile = join(historyHome, 'state_5.sqlite');
+const historyFile = join(historyHome, 'thread_history_1.sqlite');
+const state = new DatabaseSync(stateFile);
 state.exec('CREATE TABLE threads (id TEXT, cwd TEXT, archived INTEGER, name TEXT, title TEXT, first_user_message TEXT, updated_at INTEGER, updated_at_ms INTEGER, rollout_path TEXT)');
-state.prepare("INSERT INTO threads VALUES (?, ?, 0, 'Windows 应用验收', '', '', ?, NULL, NULL)").run(fixtureThread, scratch, Math.floor(Date.now() / 1000));
+const putThread = state.prepare("INSERT INTO threads VALUES (?, ?, 0, ?, '', '', 1, ?, NULL)");
+putThread.run(fixtureThread, scratch, 'Windows 应用验收', 2000);
+putThread.run(otherThread, scratch, '并列会话', 1000);
 state.close();
-const history = new DatabaseSync(join(historyHome, 'thread_history_1.sqlite'));
+const history = new DatabaseSync(historyFile);
 history.exec(`CREATE TABLE thread_turns(thread_id TEXT, turn_id TEXT, status TEXT, started_at INTEGER,
   first_user_item_id TEXT, final_agent_item_id TEXT, rollout_ordinal INTEGER, rollout_end_byte_offset INTEGER);
   CREATE TABLE thread_items(thread_id TEXT, turn_id TEXT, item_id TEXT, item_type TEXT, item_json TEXT, rollout_ordinal INTEGER)`);
 history.prepare("INSERT INTO thread_turns VALUES (?, 'windows-test', 'completed', 1, 'q', 'a', 1, 10)").run(fixtureThread);
 const put = history.prepare("INSERT INTO thread_items VALUES (?, 'windows-test', ?, ?, ?, ?)");
 put.run(fixtureThread, 'q', 'userMessage', JSON.stringify({ type: 'userMessage', content: [{ type: 'text', text: '验证原生窗口读取会话' }] }), 1);
-put.run(fixtureThread, 'a', 'agentMessage', JSON.stringify({ type: 'agentMessage', text: '已使用本地会话夹具，验证与真实 Codex 对接的读取路径。' }), 2);
+for (let index = 0; index < 55; index++) {
+  put.run(fixtureThread, 'tool-' + index, 'commandExecution', JSON.stringify({
+    type: 'commandExecution', command: 'fixture-command-' + index, aggregatedOutput: '夹具工具输出 ' + index
+  }), index + 2);
+}
+put.run(fixtureThread, 'a', 'agentMessage', JSON.stringify({ type: 'agentMessage', text: '已使用本地会话夹具，验证 Codex 保存后的读取路径。' }), 57);
 history.close();
+
+function saveMoreHistory() {
+  const state = new DatabaseSync(stateFile);
+  const history = new DatabaseSync(historyFile);
+  const newThread = randomUUID();
+  try {
+    state.prepare("INSERT INTO threads VALUES (?, ?, 0, 'Codex 新会话', '', '', 1, 3000, NULL)").run(newThread, scratch);
+    state.prepare('UPDATE threads SET updated_at_ms = 4000 WHERE id = ?').run(otherThread);
+    history.prepare("INSERT INTO thread_turns VALUES (?, 'windows-next', 'completed', 2, 'q2', 'a2', 2, 20)").run(fixtureThread);
+    const put = history.prepare("INSERT INTO thread_items VALUES (?, 'windows-next', ?, ?, ?, ?)");
+    put.run(fixtureThread, 'q2', 'userMessage', JSON.stringify({ type: 'userMessage', content: [{ type: 'text', text: '验证原生窗口跟进新轮次' }] }), 58);
+    put.run(fixtureThread, 'a2', 'agentMessage', JSON.stringify({ type: 'agentMessage', text: '桌面保存后自动更新。' }), 59);
+    return newThread;
+  } finally {
+    state.close();
+    history.close();
+  }
+}
 
 const args = ['--data-root', scratch];
 const environment = {
@@ -141,10 +169,33 @@ try {
   assert.notEqual(desktop.url, demo.url);
   assert.ok(await closed(demo.url), '先前的独立服务应关闭');
   assert.equal(await evaluate('document.querySelector("a[href^=\'codex://threads/\']").href'), 'codex://threads/' + fixtureThread);
+  await wait('document.querySelector("#response-text")?.textContent.includes("保存后的读取路径")');
+  assert.match(await evaluate('document.querySelector("#mode-badge").title'), /上次读取 Codex 记录/);
   await capture('windows-desktop');
+  await click('[data-detail-tab="tools"]');
+  await wait('document.querySelectorAll(".tool-entry").length === 50');
+  await click('.tool-entry summary');
+  const firstCard = '[data-key="' + fixtureThread + ':windows-test"]';
+  const position = await evaluate('document.querySelector(' + JSON.stringify(firstCard) + ').style.transform');
   await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 2 });
   await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 2 });
   await wait('document.activeElement?.id === "search"');
+  const newThread = saveMoreHistory();
+  await wait('!!document.querySelector("[data-thread=\'' + newThread + '\']") && !document.querySelector("#latest-round").hidden');
+  assert.equal(await evaluate('document.activeElement.id'), 'search');
+  assert.equal(await evaluate('document.querySelector(' + JSON.stringify(firstCard) + ').style.transform'), position);
+  assert.equal(await evaluate('document.querySelector(".tool-entry").open'), true);
+  await capture('windows-desktop-sync');
+  await click('#latest-round');
+  await wait('document.querySelector("#response-text")?.textContent === "桌面保存后自动更新。"');
+  await rename(stateFile, stateFile + '.fixture');
+  try {
+    await wait('document.querySelector("#mode-badge").textContent === "桌面同步待重试"');
+    assert.equal(await evaluate('document.querySelector("#response-text").textContent'), '桌面保存后自动更新。');
+  } finally {
+    await rename(stateFile + '.fixture', stateFile);
+  }
+  await wait('document.querySelector("#mode-badge").textContent === "桌面只读"');
   assert.equal(await evaluate('window.synapseDesktop.status().then(x => x.pinned)'), true);
   await click('#desktop-switch');
   await click('[data-native-action="demo"]');
@@ -153,7 +204,7 @@ try {
   await click('#desktop-switch');
   await wait('!!document.querySelector("[data-native-action=recent]")');
   await click('[data-native-action="recent"]');
-  await wait('document.querySelector(".map-card")?.innerText.includes("验证原生窗口读取会话")');
+  await wait('document.querySelector(".thread-row[data-thread=\'' + fixtureThread + '\']")?.innerText.includes("2 轮")');
   const finalDesktop = await status();
   assert.notEqual(finalDesktop.url, desktop.url);
   assert.ok(await closed(demoAgain.url));
