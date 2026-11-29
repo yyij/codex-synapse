@@ -149,6 +149,8 @@ try {
     await writeFile(join(qa, name + '.png'), Buffer.from(shot.data, 'base64'));
   }
   await command('Runtime.enable');
+  await command('Page.bringToFront');
+  await command('Emulation.setFocusEmulationEnabled', { enabled: true });
   await wait('document.body.classList.contains("native-window") && document.querySelectorAll(".map-card").length === 7');
   await capture('windows-demo');
   assert.equal(await evaluate('typeof require'), 'undefined');
