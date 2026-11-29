@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { removeFixture } from './scratch.mjs';
+import { windowsStatus } from '../scripts/launch-windows.mjs';
 
 if (process.platform !== 'win32') throw new Error('Windows 验收须在 Windows 上运行');
 const run = promisify(execFile);
@@ -20,7 +21,10 @@ const historyHome = join(scratch, 'desktop-fixture');
 const runtime = join(scratch, '.runtime/windows-app');
 const fixtureThread = randomUUID();
 const otherThread = randomUUID();
+const alternateThread = randomUUID();
+const alternateWorkspace = join(scratch, '第二个项目');
 await mkdir(historyHome, { recursive: true });
+await mkdir(alternateWorkspace);
 await mkdir(qa, { recursive: true });
 const stateFile = join(historyHome, 'state_5.sqlite');
 const historyFile = join(historyHome, 'thread_history_1.sqlite');
@@ -29,6 +33,7 @@ state.exec('CREATE TABLE threads (id TEXT, cwd TEXT, archived INTEGER, name TEXT
 const putThread = state.prepare("INSERT INTO threads VALUES (?, ?, 0, ?, '', '', 1, ?, NULL)");
 putThread.run(fixtureThread, scratch, 'Windows 应用验收', 2000);
 putThread.run(otherThread, scratch, '并列会话', 1000);
+state.prepare("INSERT INTO threads VALUES (?, ?, 0, '第二个项目的 Codex 会话', '', '', 1, 900, NULL)").run(alternateThread, alternateWorkspace);
 state.close();
 const history = new DatabaseSync(historyFile);
 history.exec(`CREATE TABLE thread_turns(thread_id TEXT, turn_id TEXT, status TEXT, started_at INTEGER,
@@ -70,7 +75,8 @@ const environment = {
 };
 delete environment.ELECTRON_RUN_AS_NODE;
 delete environment.NODE_OPTIONS;
-const child = spawn(build.executable, [...args, '--mode', 'demo', '--remote-debugging-port=0'], {
+const child = spawn(build.executable, [...args, '--mode', 'demo', '--remote-debugging-port=0',
+  '--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows'], {
   cwd: root, env: environment, stdio: ['ignore', 'pipe', 'pipe']
 });
 let diagnostics = '';
@@ -155,6 +161,14 @@ try {
   const pinMessage = await wait('(() => { const toast = document.querySelector("#toast"); return toast?.hidden ? "" : toast.textContent; })()');
   assert.equal(pinMessage, '窗口已置顶');
   assert.equal(await evaluate('window.synapseDesktop.status().then(x => x.pinned)'), true);
+  await click('#desktop-switch');
+  const cardTitle = await evaluate('(() => { const r = document.querySelector(".card-title").getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()');
+  const originalCamera = await evaluate('document.querySelector("#stage").style.transform');
+  await command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...cardTitle });
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: cardTitle.x + 48, y: cardTitle.y + 32 });
+  await command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: cardTitle.x + 48, y: cardTitle.y + 32 });
+  await wait('document.querySelector("#stage").style.transform !== ' + JSON.stringify(originalCamera));
+  assert.equal(await evaluate('window.getSelection().toString()'), '');
 
   const duplicate = spawn(build.executable, args, { cwd: root, env: environment, stdio: 'ignore' });
   const [duplicateExit] = await Promise.race([once(duplicate, 'exit'), delay(9000, [-1], { ref: false })]);
@@ -166,9 +180,25 @@ try {
   await wait('document.querySelector(".map-card")?.innerText.includes("验证原生窗口读取会话")');
   const desktop = await status();
   assert.equal(desktop.mode, 'desktop');
+  assert.deepEqual(await windowsStatus(scratch), {
+    presentation: 'window', running: true, version: build.version, mode: 'desktop', workspace: scratch, url: desktop.url
+  });
   assert.notEqual(desktop.url, demo.url);
   assert.ok(await closed(demo.url), '先前的独立服务应关闭');
   assert.equal(await evaluate('document.querySelector("a[href^=\'codex://threads/\']").href'), 'codex://threads/' + fixtureThread);
+  await wait('!document.querySelector("#new-chat").disabled');
+  await click('#toggle-projects');
+  await wait('!document.querySelector("#codex-projects").hidden && !document.querySelector("#project-sessions").hidden');
+  assert.ok(await evaluate('document.querySelector("#codex-projects").getBoundingClientRect().right <= document.querySelector("#project-sessions").getBoundingClientRect().left'));
+  assert.equal(await evaluate('document.querySelectorAll(".catalog-project").length'), 2);
+  await capture('windows-dual-panels');
+  await click('#toggle-sessions');
+  await wait('!document.querySelector("#codex-projects").hidden && document.querySelector("#project-sessions").hidden');
+  await click('#toggle-projects');
+  await wait('document.querySelector("#codex-projects").hidden && document.querySelector("#project-sessions").hidden && !document.querySelector("#sidebar-rail").hidden');
+  await capture('windows-collapsed-panels');
+  await click('#toggle-sessions');
+  await wait('document.querySelector("#codex-projects").hidden && !document.querySelector("#project-sessions").hidden');
   await wait('document.querySelector("#response-text")?.textContent.includes("保存后的读取路径")');
   assert.match(await evaluate('document.querySelector("#mode-badge").title'), /上次读取 Codex 记录/);
   await capture('windows-desktop');
@@ -195,15 +225,22 @@ try {
   } finally {
     await rename(stateFile + '.fixture', stateFile);
   }
-  await wait('document.querySelector("#mode-badge").textContent === "桌面只读"');
+  await wait('document.querySelector("#mode-badge").textContent === "Codex 同步"');
   assert.equal(await evaluate('window.synapseDesktop.status().then(x => x.pinned)'), true);
+  await click('#toggle-projects');
+  await click('[data-catalog-expand="1"]');
+  await click('[data-catalog-thread="' + alternateThread + '"]');
+  await wait('document.querySelector(".thread-row.active")?.innerText.includes("第二个项目的 Codex 会话")');
+  assert.equal((await status()).workspace, alternateWorkspace);
+  assert.equal(await evaluate('document.querySelectorAll(".thread-row").length'), 1);
+  assert.equal(await evaluate('!document.querySelector("#codex-projects").hidden && !document.querySelector("#project-sessions").hidden'), true);
   await click('#desktop-switch');
   await click('[data-native-action="demo"]');
   await wait('document.querySelector("#mode-badge")?.textContent === "演示模式"');
   const demoAgain = await status();
   await click('#desktop-switch');
   await wait('!!document.querySelector("[data-native-action=recent]")');
-  await click('[data-native-action="recent"]');
+  await evaluate('Array.from(document.querySelectorAll("[data-native-action=recent]")).find(button => button.dataset.workspacePath === ' + JSON.stringify(scratch) + ').click()');
   await wait('document.querySelector(".thread-row[data-thread=\'' + fixtureThread + '\']")?.innerText.includes("2 轮")');
   const finalDesktop = await status();
   assert.notEqual(finalDesktop.url, desktop.url);
@@ -215,6 +252,7 @@ try {
   const [exit] = await Promise.race([exited, delay(9000, [-1], { ref: false })]);
   assert.equal(exit, 0, diagnostics);
   assert.equal((await status()).stopped, true);
+  assert.equal((await windowsStatus(scratch)).running, false);
   assert.ok(await closed(finalDesktop.url));
   const saved = JSON.parse(await readFile(join(runtime, 'window.json'), 'utf8'));
   assert.equal(saved.mode, 'desktop');

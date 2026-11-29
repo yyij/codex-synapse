@@ -108,17 +108,89 @@ function historySchema(db) {
   }
 }
 
+export function desktopPathKey(path) {
+  if (typeof path !== 'string') return '';
+  if (process.platform !== 'win32') return path;
+  return path.replaceAll('\\', '/').replace(/^\/\/\?\/UNC\//i, '//')
+    .replace(/^\/\/\?\//, '').replace(/\/+$/, '').toLowerCase();
+}
+
+function readDesktopIndex(db, workspace, includeProjects) {
+  const columns = db.prepare('PRAGMA table_info(threads)').all();
+  const names = new Set(columns.map(({ name }) => name));
+  const fields = 'id, cwd, archived, name, title, first_user_message, updated_at, updated_at_ms, rollout_path';
+  const order = ' ORDER BY updated_at_ms DESC, updated_at DESC';
+  const scope = desktopPathKey(workspace);
+  if (!includeProjects) {
+    const prefix = scope.startsWith('//') ? '//?/unc/' + scope.slice(2) : '//?/' + scope;
+    const where = process.platform === 'win32'
+      ? "rtrim(replace(cwd, char(92), '/'), '/') COLLATE NOCASE IN (?, ?)" : 'cwd = ?';
+    const sessions = db.prepare('SELECT ' + fields + ' FROM threads WHERE ' + where + order)
+      .all(...(process.platform === 'win32' ? [scope, prefix] : [workspace]));
+    return { sessions, projects: [], projectId: null };
+  }
+
+  const sessions = db.prepare('SELECT ' + fields + (names.has('project_id') ? ', project_id' : ', NULL AS project_id') +
+    ' FROM threads' + order).all();
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(({ name }) => name));
+  const projects = [];
+  if (tables.has('projects') && tables.has('project_roots')) {
+    const roots = db.prepare('SELECT project_id, path FROM project_roots ORDER BY position');
+    const paths = new Map();
+    for (const row of roots.all()) {
+      if (!row.path || !isAbsolute(row.path)) continue;
+      if (!paths.has(row.project_id)) paths.set(row.project_id, []);
+      paths.get(row.project_id).push(row.path);
+    }
+    for (const project of db.prepare('SELECT id, name FROM projects ORDER BY position').all()) {
+      const members = paths.get(project.id);
+      if (members?.length) projects.push({ id: project.id, name: project.name, roots: members, threads: [] });
+    }
+  }
+  const hasRegisteredProjects = projects.length > 0;
+  const byId = new Map(projects.map((project) => [project.id, project]));
+  const byPath = new Map();
+  for (const project of projects) {
+    for (const path of project.roots) byPath.set(desktopPathKey(path), project);
+  }
+  const group = (path) => {
+    const key = desktopPathKey(path);
+    if (!byPath.has(key)) {
+      const project = { id: null, name: basename(path) || path, roots: [path], threads: [] };
+      byPath.set(key, project);
+      projects.push(project);
+    }
+    return byPath.get(key);
+  };
+  const current = group(workspace);
+  const visible = [];
+  for (const row of sessions) {
+    if (!desktopId.test(row.id) || !row.cwd || !isAbsolute(row.cwd)) continue;
+    const project = byId.get(row.project_id) ?? byPath.get(desktopPathKey(row.cwd));
+    if (project === current || (!project && desktopPathKey(row.cwd) === scope)) visible.push(row);
+    if (row.archived) continue;
+    const catalogProject = project ?? (hasRegisteredProjects ? null : group(row.cwd));
+    catalogProject?.threads.push({
+      id: row.id, name: row.name || row.title || preview(row.first_user_message, 60) || '未命名会话'
+    });
+  }
+  return { sessions: visible, projects, projectId: current.id };
+}
+
 export async function desktopProvider(root, store, options = {}) {
   const { desktopHome = join(homedir(), '.codex'), workspaceDirectory = root } = options;
   const home = await realpath(desktopHome);
   const workspace = await realpath(workspaceDirectory);
   const scratch = await projectDirectory(root, '.runtime/desktop-read');
+  const writer = options.nativeWriter;
   const stateFile = join(home, 'state_5.sqlite');
   const historyFile = join(home, 'thread_history_1.sqlite');
   let index;
   let loading;
   let importing = Promise.resolve();
   let seen = '';
+  let projects = [];
+  let projectId;
   let enginePromise;
   const engine = () => {
     enginePromise ??= isolatedProvider(root, store, { ...options, experimental: true }).catch((error) => {
@@ -127,21 +199,13 @@ export async function desktopProvider(root, store, options = {}) {
     });
     return enginePromise;
   };
-  const normalized = workspace.replaceAll('\\', '/').replace(/\/$/, '');
-  const prefixed = normalized.startsWith('//') ? '//?/UNC/' + normalized.slice(2) : '//?/' + normalized;
-  const where = process.platform === 'win32'
-    ? "rtrim(replace(cwd, char(92), '/'), '/') COLLATE NOCASE IN (?, ?)"
-    : 'cwd = ?';
-  const stateMatches = (db) => db.prepare(
-    'SELECT id, cwd, archived, name, title, first_user_message, updated_at, updated_at_ms, rollout_path FROM threads WHERE ' +
-    where + ' ORDER BY updated_at_ms DESC, updated_at DESC'
-  ).all(...(process.platform === 'win32' ? [normalized, prefixed] : [workspace]));
   async function update() {
     const signature = (await Promise.all([
       fingerprint(stateFile), fingerprint(stateFile + '-wal'), fingerprint(historyFile), fingerprint(historyFile + '-wal')
     ])).join('|');
     if (index && signature === seen) return index;
-    const sessions = await withDesktopSnapshot(stateFile, scratch, stateMatches);
+    const state = await withDesktopSnapshot(stateFile, scratch, (db) => readDesktopIndex(db, workspace, options.nativeDesktop));
+    const { sessions } = state;
     const valid = sessions.filter((entry) => desktopId.test(entry.id));
     let turns = new Map();
     if (valid.length && await fingerprint(historyFile)) {
@@ -175,7 +239,7 @@ export async function desktopProvider(root, store, options = {}) {
         name: session.name || session.title || preview(session.first_user_message, 40) || '未命名会话',
         updated: session.updated_at_ms ?? session.updated_at * 1000,
         parent: eligible ? rollout.parent : null, base: eligible ? rollout.base : null, turns: history,
-        snapshot: eligible ? rollout.path : null, canFork: eligible, canSend: false, canArchive: false,
+        snapshot: eligible ? rollout.path : null, canFork: eligible, canSend: Boolean(writer), canArchive: Boolean(writer),
         status: history.at(-1)?.status === 'inProgress' ? 'active' : 'idle',
         desktopUrl: 'codex://threads/' + session.id
       });
@@ -211,6 +275,8 @@ export async function desktopProvider(root, store, options = {}) {
     for (const thread of result) assemble(thread);
     seen = signature;
     index = result;
+    projects = state.projects;
+    projectId = state.projectId;
     return result;
   }
   const desktopList = () => {
@@ -227,11 +293,20 @@ export async function desktopProvider(root, store, options = {}) {
     return [...personal, ...isolated.filter((thread) => branches.has(thread.id) && !ids.has(thread.id))];
   };
   const isFork = (id) => Object.hasOwn(store.read().anchors, id);
+  async function personalThread(id) {
+    const thread = (await desktopList()).find((entry) => entry.id === id);
+    if (!thread || !writer) throw new Error('请在 Codex 中操作该会话');
+    return thread;
+  }
 
   return {
     mode: 'desktop',
-    capabilities: { fork: true, archive: true, create: false, send: Boolean(options.model), desktop: true, isolatedFork: true },
+    capabilities: {
+      fork: true, archive: true, create: Boolean(writer), send: Boolean(writer || options.model),
+      desktop: true, isolatedFork: true, nativeWrites: Boolean(writer)
+    },
     list: lists,
+    async catalog() { await desktopList(); return projects; },
     close: async () => { if (enginePromise) await (await enginePromise.catch(() => null))?.close(); },
     async detail(threadId, turnId) {
       if (isFork(threadId) || store.read().manager?.threadId === threadId) return (await engine()).detail(threadId, turnId);
@@ -271,6 +346,7 @@ export async function desktopProvider(root, store, options = {}) {
       if (!thread?.snapshot || !thread.canFork || turn?.origin !== threadId || turn.status !== 'completed' || !turn.canFork) {
         throw new Error('此桌面轮次缺少已完成的本地会话文件，可在 Codex 中打开原会话');
       }
+      if (writer) return writer.fork(thread.cwd, threadId, turnId);
       const operation = importing.then(async () => {
         const scratchCopy = await mkdtemp(join(scratch, 'fork-'));
         const copied = [];
@@ -305,9 +381,16 @@ export async function desktopProvider(root, store, options = {}) {
       importing = operation.catch(() => {});
       return operation;
     },
+    async create(name, prompt) {
+      if (!writer) throw new Error('请在 Codex 中创建会话');
+      await desktopList();
+      return writer.create(workspace, projectId, name, prompt);
+    },
     async send(threadId, prompt) {
-      if (!isFork(threadId) && store.read().manager?.threadId !== threadId) throw new Error('请在 Codex 中继续个人会话');
-      return (await engine()).send(threadId, prompt);
+      if (isFork(threadId) || store.read().manager?.threadId === threadId) return (await engine()).send(threadId, prompt);
+      const thread = await personalThread(threadId);
+      if (thread.archived || thread.status === 'active') throw new Error('请等待当前轮次结束，或先恢复已归档的会话');
+      return writer.send(thread.cwd, threadId, prompt);
     },
     async createManager() {
       return (await engine()).createManager();
@@ -316,8 +399,9 @@ export async function desktopProvider(root, store, options = {}) {
       return (await engine()).turnState(threadId, turnId);
     },
     async archive(threadId, archived) {
-      if (!isFork(threadId)) throw new Error('请在 Codex 中归档个人会话');
-      return (await engine()).archive(threadId, archived);
+      if (isFork(threadId)) return (await engine()).archive(threadId, archived);
+      const thread = await personalThread(threadId);
+      return writer.archive(thread.cwd, threadId, archived);
     }
   };
 }

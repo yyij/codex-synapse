@@ -7,7 +7,8 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { start } from '../server/main.mjs';
-import { findCodex } from '../server/codex.mjs';
+import { connectCodex, findCodex } from '../server/codex.mjs';
+import { createDesktopWriter } from '../server/desktop-writer.mjs';
 import { removeFixture } from './scratch.mjs';
 
 function fixtureModel() {
@@ -50,6 +51,108 @@ function fixtureModel() {
   });
   return { server, received, visits };
 }
+
+test('desktop map and Codex App Servers see the same durable project and conversations', { timeout: 35000 }, async (t) => {
+  const executable = await findCodex();
+  if (spawnSync(executable, ['--version'], { windowsHide: true }).status !== 0) return t.skip('Codex CLI 未安装');
+  const mock = fixtureModel();
+  await new Promise((listen) => mock.server.listen(0, '127.0.0.1', listen));
+  const fixture = '.runtime/native-' + randomUUID();
+  const root = resolve(fixture);
+  const home = join(root, 'home');
+  const cwd = join(root, '同步验收');
+  await mkdir(home, { recursive: true });
+  await mkdir(cwd);
+  await writeFile(join(home, 'config.toml'), [
+    'model_provider = "synapse_fixture"', 'model = "gpt-5-mini"',
+    '[model_providers.synapse_fixture]', 'name = "Synapse offline fixture"',
+    'base_url = "http://127.0.0.1:' + mock.server.address().port + '/v1"',
+    'wire_api = "responses"', 'supports_websockets = false', 'requires_openai_auth = false'
+  ].join('\n'));
+  const writer = await createDesktopWriter(root, { home, executable });
+  const terminals = new Set();
+  let peer;
+  let app;
+  t.after(async () => {
+    await peer?.close();
+    await app?.close();
+    await writer.close();
+    mock.server.closeAllConnections();
+    await new Promise((done) => mock.server.close(done));
+    await removeFixture(fixture);
+  });
+  const connect = () => connectCodex({
+    root, home, temp: root, executable, experimental: true,
+    onEvent(method, value) { if (method === 'turn/completed') terminals.add(value.turn.id); }
+  });
+  peer = await connect();
+  app = await start({
+    port: 0, rootDirectory: root, mode: 'desktop', desktopHome: home,
+    workspaceDirectory: cwd, nativeDesktop: true, nativeWriter: writer
+  });
+  const api = async (path, body) => {
+    const response = await fetch(app.url + '/api/' + path, body ? {
+      method: 'POST', headers: { origin: app.url, 'content-type': 'application/json' }, body: JSON.stringify(body)
+    } : {});
+    const value = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(value));
+    return value;
+  };
+  const until = async (read, description) => {
+    for (let i = 0; i < 80; i++) {
+      const result = await read();
+      if (result) return result;
+      await delay(125);
+    }
+    assert.fail(description);
+  };
+  const created = await api('create', { name: '从地图创建的原生会话', prompt: '第一轮来自地图' });
+  const saved = await until(async () => {
+    const map = await api('workspace');
+    return map.threads.find((item) => item.id === created.id)?.turns[0]?.status === 'completed' && map;
+  }, '地图创建的首轮应进入原生记录');
+  const catalogItem = saved.desktopProjects.find((entry) => entry.threads.some((chat) => chat.id === created.id));
+  assert.ok(catalogItem?.id, JSON.stringify(saved.desktopProjects));
+  assert.equal((await peer.request('project/list', {})).data.find((item) => item.id === catalogItem.id)?.name, '同步验收');
+  const listed = await peer.request('thread/list', { cwd, modelProviders: [] });
+  assert.ok(listed.data.some((item) => item.id === created.id));
+  const native = await until(async () => {
+    try { return await peer.request('thread/resume', { threadId: created.id, sandbox: 'read-only', approvalPolicy: 'never', excludeTurns: true }); }
+    catch (error) { if (!/active writer/i.test(error.message)) throw error; return false; }
+  }, '地图保存后另一 Codex 客户端应能接续');
+  assert.equal(native.thread.id, created.id);
+  const { turn } = await peer.request('turn/start', {
+    threadId: created.id, input: [{ type: 'text', text: '第二轮来自 Codex', text_elements: [] }]
+  });
+  await until(() => terminals.has(turn.id), 'Codex 继续同一文件中的会话');
+  const updated = await until(async () => {
+    const map = await api('workspace');
+    return map.threads.find((item) => item.id === created.id && item.turns.some((entry) => entry.id === turn.id));
+  }, '地图应读取 Codex 的新轮次');
+  assert.equal(updated.turns.at(-1).prompt, '第二轮来自 Codex');
+  const busy = await fetch(app.url + '/api/send', {
+    method: 'POST', headers: { origin: app.url, 'content-type': 'application/json' },
+    body: JSON.stringify({ threadId: created.id, prompt: '占用期间的并发发送' })
+  });
+  assert.equal(busy.status, 409);
+  assert.match((await busy.json()).error, /正在由 Codex 使用/);
+  await peer.close();
+  const incoming = await api('send', { threadId: created.id, prompt: '第三轮来自地图' });
+  await until(async () => (await api('workspace')).threads
+    .find((item) => item.id === created.id)?.turns.some((entry) => entry.id === incoming.turnId && entry.status === 'completed'),
+  '地图应追加到原生会话');
+  const forked = await api('fork', { threadId: created.id, turnId: created.turnId });
+  const branch = await until(async () => (await api('workspace')).threads
+    .find((item) => item.id === forked.id), '原生分支应出现在项目里');
+  assert.equal(branch.anchor.turnId, created.turnId);
+  assert.equal(branch.inheritedCount, 1);
+  peer = await connect();
+  const matches = (await peer.request('thread/list', { cwd, modelProviders: [] })).data;
+  assert.ok(matches.some((item) => item.id === forked.id));
+  assert.ok((await peer.request('thread/turns/list', { threadId: created.id, itemsView: 'summary' })).data
+    .some((item) => item.id === incoming.turnId));
+  assert.equal(mock.received.length, 3);
+});
 
 test('real App Server creates and forks completed turns against a local model fixture', { timeout: 45000 }, async (t) => {
   if (spawnSync(await findCodex(), ['--version'], { windowsHide: true }).status !== 0) return t.skip('Codex CLI 未安装');

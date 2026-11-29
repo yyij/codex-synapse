@@ -84,6 +84,7 @@ async function boot() {
   };
   const shellPage = pathToFileURL(join(assets, 'opening.html')).href;
   const desktopHome = process.env.SYNAPSE_DESKTOP_HOME || join(homedir(), '.codex');
+  let nativeWriter;
   const preferred = modes.has(saved.mode) ? saved.mode : existsSync(join(desktopHome, 'state_5.sqlite')) ? 'desktop' : 'demo';
   let connection;
   let window;
@@ -92,6 +93,7 @@ async function boot() {
   let lastDesktop = { workspace: options.workspace ?? saved.workspace ?? root };
   let recentWorkspaces = Array.isArray(saved.recentWorkspaces)
     ? saved.recentWorkspaces.filter((path) => typeof path === 'string' && existsSync(path)).slice(0, 5) : [];
+  let panes = { projects: saved.panes?.projects === true, sessions: saved.panes?.sessions !== false };
   let boundsTimer;
   let pendingRequest;
 
@@ -100,7 +102,7 @@ async function boot() {
     try {
       store(preferencesFile, {
         bounds: window.getNormalBounds(), maximized: window.isMaximized(), pinned: window.isAlwaysOnTop(),
-        mode: connection?.mode ?? preferred, workspace: lastDesktop.workspace, recentWorkspaces
+        mode: connection?.mode ?? preferred, workspace: lastDesktop.workspace, recentWorkspaces, panes
       });
     } catch (error) { console.error('Unable to save the Synapse window:', error.message); }
   }
@@ -110,16 +112,23 @@ async function boot() {
       if (quitting) return false;
       if (!modes.has(request.mode)) throw new Error('请选择有效的会话源');
       const workspace = request.mode === 'desktop' ? realpathSync(request.workspace ?? lastDesktop.workspace) : root;
-      if (connection?.mode === request.mode && connection?.workspace === workspace) return true;
+      if (connection?.mode === request.mode && connection?.workspace === workspace) return false;
       const original = connection;
       const { start } = await import('../server/main.mjs');
+      if (request.mode === 'desktop' && !nativeWriter) {
+        const { createDesktopWriter } = await import('../server/desktop-writer.mjs');
+        nativeWriter = await createDesktopWriter(root, { home: desktopHome, executable: process.env.SYNAPSE_CODEX });
+      }
       const open = await start({
-        rootDirectory: root, mode: request.mode, port: 0, workspaceDirectory: workspace,
-        desktopHome, model: process.env.SYNAPSE_MODEL, executable: process.env.SYNAPSE_CODEX
+        rootDirectory: root, mode: request.mode, port: 0, workspaceDirectory: workspace, nativeDesktop: true,
+        desktopHome, model: process.env.SYNAPSE_MODEL, executable: process.env.SYNAPSE_CODEX,
+        nativeWriter: request.mode === 'desktop' ? nativeWriter : undefined
       });
       connection = { ...open, mode: request.mode, workspace };
       try {
-        await window.loadURL(open.url);
+        const url = new URL(open.url);
+        if (request.thread) url.searchParams.set('thread', request.thread);
+        await window.loadURL(url.href);
       } catch (error) {
         connection = original;
         await open.close();
@@ -156,7 +165,7 @@ async function boot() {
   invoke('status', () => ({
     mode: connection?.mode ?? preferred, workspace: connection?.workspace ?? root,
     version: app.getVersion(), pinned: Boolean(window?.isAlwaysOnTop()), visible: Boolean(window?.isVisible()),
-    url: connection?.url ?? null, recentWorkspaces
+    url: connection?.url ?? null, recentWorkspaces, panes
   }));
   invoke('choose', chooseWorkspace);
   invoke('recent', (workspace) => {
@@ -164,6 +173,19 @@ async function boot() {
     return setConnection({ mode: 'desktop', workspace });
   });
   invoke('mode', (mode) => setConnection({ mode }));
+  invoke('panes', (state) => {
+    if (typeof state?.projects !== 'boolean' || typeof state?.sessions !== 'boolean') throw new Error('侧栏设置无效');
+    panes = { projects: state.projects, sessions: state.sessions };
+    persistWindow();
+  });
+  invoke('project', async (workspace, thread) => {
+    const projects = await connection?.catalog?.();
+    const project = projects?.find((entry) => entry.roots.includes(workspace));
+    if (!project || (thread && !project.threads.some((entry) => entry.id === thread))) {
+      throw new Error('未在 Codex 的本机工作区中找到此项目或会话');
+    }
+    return setConnection({ mode: 'desktop', workspace, thread });
+  });
   invoke('pin', () => {
     window.setAlwaysOnTop(!window.isAlwaysOnTop());
     persistWindow();
@@ -249,6 +271,7 @@ async function boot() {
     pending.finally(async () => {
       try {
         await connection?.close();
+        await nativeWriter?.close();
         store(connectionFile, { stopped: true, pid: process.pid });
       } finally { app.quit(); }
     });

@@ -24,9 +24,9 @@
 node scripts/package-desktop-plugin.mjs
 ```
 
-可以在地图的 **项目总览 → 桌面插件** 打开本地插件详情，或者在 ChatGPT 桌面端的插件目录中选择 **Synapse 本地插件**。安装 **Codex Synapse** 后，在本机 Work 对话中提及插件并说「打开会话地图」。如果插件目录暂未更新，可在结束其他工作后重新打开桌面应用。
+可以在地图的 **项目总览 → 桌面插件** 打开本地插件详情，或者在 ChatGPT 桌面端的插件目录中选择 **Synapse 本地插件**。安装 **Codex Synapse** 后，在本机 Work 对话中提及插件并说「打开会话地图」。在 Windows 上，插件默认打开项目已构建的独立应用（v0.6.0 起），也可以说「在浏览器打开会话地图」。如果插件目录暂未更新，可在结束其他工作后重新打开桌面应用。
 
-插件安装和工具调用已通过本机 Codex App Server 在项目隔离配置中验证。在个人 Work 界面中启用由使用者在插件详情完成。插件的工具返回地图地址、模式和服务状态。会话正文留在本地画布，用户可以在交接界面显式复制需要的内容。
+插件安装和工具调用已通过本机 Codex App Server 在项目隔离配置中验证。在个人 Work 界面中启用由使用者在插件详情完成。Windows 应用的状态会报告当前版本和工作区，网页版入口会返回本机地址。会话正文留在本地画布，用户可以在交接界面显式复制需要的内容。
 
 [本地插件目录](https://developers.openai.com/plugins/build/plugins#install-a-local-plugin-manually) · [桌面本地执行](https://developers.openai.com/plugins/deploy/desktop-only)
 
@@ -34,7 +34,7 @@ node scripts/package-desktop-plugin.mjs
 
 在项目总览生成或编辑交接稿，选择 **准备桌面交接 → 打开 Codex 草稿**。正文保存在项目内 `.synapse/handoffs`。Codex 草稿包含工作目录和文件位置，由用户审阅并发送。地图同时支持复制交接稿，以便在 ChatGPT Chat 或 Work 中使用。
 
-桌面原会话通过 **在 Codex 打开** 回到原会话。原生分支的新记录仍落在项目隔离区。地图在页面重新可见或获得焦点时检查本地已保存历史，正常阅读时保留定时刷新。
+桌面原会话通过 **在 Codex 打开** 回到原会话。Windows 独立应用的本机 Codex 来源可新建、接续和分叉原生会话。浏览器入口和项目隔离来源的派生会话保存在项目隔离区。地图在页面重新可见或获得焦点时检查已保存历史，正常阅读时保留定时刷新。
 
 [桌面会话深链接](https://learn.chatgpt.com/docs/app/commands#deep-links)
 

@@ -59,23 +59,42 @@ test('installed Codex finds the project skill and locally installable plugin', {
   const catalog = await engine.request('plugin/list', { cwds: [root], marketplaceKinds: ['local'] });
   assert.ok(catalog.marketplaces.find((market) => market.name === 'synapse-local')?.plugins.some((item) => item.name === 'codex-synapse-desktop'));
   const params = { marketplacePath: resolve('.agents/plugins/marketplace.json'), pluginName: 'codex-synapse-desktop' };
+  const preview = await engine.request('plugin/read', params);
+  const metadata = preview.plugin.summary.interface;
+  assert.match(metadata.shortDescription, /会话地图/);
+  assert.match(metadata.longDescription, /整理工作\n[\s\S]+开始使用\n[\s\S]+使用须知\n[\s\S]+原生会话/);
+  assert.equal(preview.plugin.description, metadata.longDescription);
+  assert.deepEqual(metadata.defaultPrompt, [
+    '打开这个项目的会话地图',
+    '在 Windows 应用中打开 Synapse 演示地图',
+    '检查 Synapse Windows 应用是否已启动'
+  ]);
   await engine.request('plugin/install', params);
   const installed = await engine.request('plugin/read', params);
   assert.equal(installed.plugin.summary.enabled, true);
+  assert.equal(installed.plugin.summary.interface.longDescription, metadata.longDescription);
+  assert.deepEqual(installed.plugin.summary.interface.defaultPrompt, metadata.defaultPrompt);
   assert.ok(installed.plugin.mcpServers.length, JSON.stringify(installed.plugin));
   await engine.request('config/mcpServer/reload');
   const { thread } = await engine.request('thread/start', { cwd: root, sandbox: 'read-only', approvalPolicy: 'never' });
   const { data } = await engine.request('mcpServerStatus/list', { threadId: thread.id });
   const mcp = data.find((server) => server.name.includes('synapse-desktop'));
   assert.ok(mcp?.tools.synapse_open, JSON.stringify(data));
+  if (process.platform === 'win32') {
+    assert.equal(mcp.tools.synapse_open.inputSchema.properties.presentation.default, 'window');
+    const window = await engine.request('mcpServer/tool/call', {
+      threadId: thread.id, server: mcp.name, tool: 'synapse_status', arguments: {}
+    });
+    assert.equal(window.structuredContent?.presentation, 'window', JSON.stringify(window));
+  }
   const response = await engine.request('mcpServer/tool/call', {
-    threadId: thread.id, server: mcp.name, tool: 'synapse_status', arguments: { mode: 'demo' }
+    threadId: thread.id, server: mcp.name, tool: 'synapse_status', arguments: { mode: 'demo', presentation: 'browser' }
   });
   assert.equal(response.structuredContent?.url, 'http://127.0.0.1:4318', JSON.stringify(response));
   if (!(await launch('status', { mode: 'demo' })).conflict) {
     if (!response.structuredContent.running) t.after(() => launch('stop', { mode: 'demo' }));
     const opened = await engine.request('mcpServer/tool/call', {
-      threadId: thread.id, server: mcp.name, tool: 'synapse_open', arguments: { mode: 'demo', openBrowser: false }
+      threadId: thread.id, server: mcp.name, tool: 'synapse_open', arguments: { mode: 'demo', presentation: 'browser', openBrowser: false }
     });
     assert.equal(opened.structuredContent?.running, true, JSON.stringify(opened));
     assert.match(await fetch(opened.structuredContent.url).then((result) => result.text()), /Codex Synapse/);

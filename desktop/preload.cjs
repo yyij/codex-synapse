@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('synapseDesktop', {
   status: () => ipcRenderer.invoke('synapse:status'),
   chooseWorkspace: () => ipcRenderer.invoke('synapse:choose'),
   recentWorkspace: (workspace) => ipcRenderer.invoke('synapse:recent', workspace),
+  openProject: (workspace, thread) => ipcRenderer.invoke('synapse:project', workspace, thread),
+  setPanes: (state) => ipcRenderer.invoke('synapse:panes', state),
   switchMode: (mode) => ipcRenderer.invoke('synapse:mode', mode),
   keepOnTop: () => ipcRenderer.invoke('synapse:pin'),
   showData: () => ipcRenderer.invoke('synapse:data'),

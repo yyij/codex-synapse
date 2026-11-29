@@ -42,7 +42,15 @@
     </div>
   </header>
   <main id="map-page" class="workspace">
-    <aside class="sidebar" aria-label="项目会话">
+    <nav id="sidebar-rail" class="sidebar-rail" aria-label="侧栏" hidden>
+      <button id="toggle-projects" class="icon-button" aria-controls="codex-projects" aria-expanded="false" aria-label="Codex 工作区" title="Codex 工作区"><span class="folder-icon" aria-hidden="true"></span></button>
+      <button id="toggle-sessions" class="icon-button" aria-controls="project-sessions" aria-expanded="true" aria-label="项目会话" title="项目会话"><span aria-hidden="true">▤</span></button>
+    </nav>
+    <aside class="sidebar codex-projects" id="codex-projects" aria-label="Codex 工作区" hidden>
+      <div class="sidebar-head"><h1>Codex 工作区</h1></div>
+      <div class="thread-list" id="codex-project-list"></div>
+    </aside>
+    <aside class="sidebar" id="project-sessions" aria-label="项目会话">
       <div class="sidebar-head">
         <span class="section-kicker">工作区</span>
         <h1>项目会话</h1>
@@ -93,7 +101,7 @@
           <output id="zoom-value">100%</output>
           <button id="zoom-in" title="放大" aria-label="放大">＋</button>
         </div>
-        <div class="canvas-hint">拖动空白平移 <span>·</span> Ctrl + 滚轮缩放</div>
+        <div class="canvas-hint">拖动平移 <span>·</span> Ctrl + 滚轮缩放</div>
       </div>
     </section>
     <aside class="inspector" id="inspector" aria-label="轮次详情"></aside>

@@ -88,7 +88,10 @@ export async function start(options = {}) {
     const managerId = store.read().manager?.threadId;
     return threads.filter((thread) => thread.id !== managerId);
   };
-  const refresh = async () => ({ ...projectWorkspace(await published(), store.read(), provider), version, workspacePath, pluginUrl });
+  const refresh = async () => ({
+    ...projectWorkspace(await published(), store.read(), provider), version, workspacePath, pluginUrl,
+    ...(options.nativeDesktop && provider.catalog ? { desktopProjects: await provider.catalog() } : {})
+  });
 
   async function route(request, url) {
     const path = url.pathname;
@@ -265,7 +268,7 @@ export async function start(options = {}) {
   }
   return {
     url: 'http://127.0.0.1:' + server.address().port,
-    close
+    close, catalog: provider.catalog
   };
 }
 

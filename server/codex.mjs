@@ -67,10 +67,19 @@ export function codexEnvironment(home, temp) {
   };
 }
 
-export async function connectCodex({ root, home, temp, executable, onEvent = () => {}, onDiagnostic, experimental = false }) {
+export async function connectCodex({
+  root, home, temp, executable, onEvent = () => {}, onDiagnostic, experimental = false, nativeDesktop = false
+}) {
   const env = codexEnvironment(home, temp);
+  if (nativeDesktop) {
+    for (const name of ['USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA']) {
+      if (process.env[name]) env[name] = process.env[name];
+    }
+  }
   if (onDiagnostic) env.RUST_LOG = 'warn,codex_core=debug,codex_api=trace';
-  const child = spawn(await findCodex(executable), ['app-server', '--listen', 'stdio://', '-c', 'cli_auth_credentials_store="file"'], {
+  const args = ['app-server', '--listen', 'stdio://'];
+  if (!nativeDesktop) args.push('-c', 'cli_auth_credentials_store="file"');
+  const child = spawn(await findCodex(executable), args, {
     cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env
   });
   const pending = new Map();
@@ -93,6 +102,7 @@ export async function connectCodex({ root, home, temp, executable, onEvent = () 
   child.on('error', rejectAll);
   child.stdin.on('error', rejectAll);
   child.on('exit', (code) => rejectAll(new Error('Codex App Server 已退出 (' + code + ') ' + diagnostics.trim())));
+  const closed = new Promise((resolve) => child.once('close', resolve));
   const write = (message) => child.stdin.write(JSON.stringify(message) + '\n');
   const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
   reader.on('line', (line) => {
@@ -114,7 +124,7 @@ export async function connectCodex({ root, home, temp, executable, onEvent = () 
     if (!entry) return;
     pending.delete(message.id);
     clearTimeout(entry.timer);
-    if (message.error) entry.reject(new Error(message.error.message));
+      if (message.error) entry.reject(Object.assign(new Error(message.error.message), { code: message.error.code, data: message.error.data }));
     else entry.resolve(message.result);
   });
   const request = (method, params) => new Promise((resolve, reject) => {
@@ -143,7 +153,7 @@ export async function connectCodex({ root, home, temp, executable, onEvent = () 
   }
   let closing;
   return {
-    request,
+    request, closed,
     close() {
       closing ??= new Promise((resolve) => {
         if (child.exitCode !== null || child.signalCode !== null) { resolve(); return; }

@@ -6,6 +6,8 @@
 
 解压 Windows x64 便携包后双击 **Codex Synapse.exe**，即可进入独立窗口。应用会启动自己的本地服务，并在退出时关闭它。可在工作区菜单切换本机 Codex 会话、演示和项目隔离会话。安装和验证细节见[Windows 应用指南](docs/windows-app.md)。
 
+Windows 应用的 **本机 Codex 会话** 支持原生会话的创建、接续和分支。左侧 **Codex 工作区** 与 **项目会话** 可分别打开或并排查看。
+
 ## 从 Codex 打开
 
 在 ChatGPT 桌面应用的 Codex 模式中打开本项目，选择本地环境 **Codex Synapse**，然后从顶部操作运行 **打开 Synapse Windows 应用** 或 **打开 Synapse 会话地图**。也可以在本项目的 Codex 对话中输入 `$synapse-map 打开 Windows 应用`。

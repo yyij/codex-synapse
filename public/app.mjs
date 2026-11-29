@@ -40,6 +40,8 @@ let desktopSyncError;
 let lastDesktopCheck = 0;
 let desktopRefreshing = false;
 const lanes = new Map();
+let panes = { projects: false, sessions: true };
+const expandedProjects = new Set();
 const selectedBriefThreads = new Set();
 const folded = new Set();
 const formatDate = (time) => time ? new Intl.DateTimeFormat('zh-CN', {
@@ -183,6 +185,46 @@ function renderGraph() {
   $('threads').innerHTML = (groups + sidebar.filter((thread) => !groupMembers.has(thread.id)).map(row).join('')) ||
     '<p class="muted small" style="padding:10px">暂无匹配的会话</p>';
   $('thread-count').textContent = activeThreads.length + ' 个会话';
+  if (desktopWindow && panes.projects) renderCatalog();
+}
+
+function sameWorkspace(a, b) {
+  const key = (path) => path?.replaceAll('\\', '/').replace(/^\/\/\?\/UNC\//i, '//')
+    .replace(/^\/\/\?\//, '').replace(/\/+$/, '').toLowerCase();
+  return Boolean(a && b && key(a) === key(b));
+}
+
+function renderCatalog() {
+  const list = $('codex-project-list');
+  if (!workspace?.desktopProjects) {
+    list.innerHTML = '<button class="button subtle" type="button" data-catalog-desktop>打开本机 Codex 工作区</button>';
+    return;
+  }
+  list.innerHTML = workspace.desktopProjects.map((project, index) => {
+    const path = project.roots[0];
+    const current = project.roots.some((root) => sameWorkspace(root, workspace.workspacePath));
+    const expanded = expandedProjects.has(path);
+    return '<section class="catalog-entry"><div class="catalog-row' + (current ? ' current' : '') +
+      '"><button class="catalog-expand" type="button" data-catalog-expand="' + index +
+      '" aria-expanded="' + expanded + '" aria-controls="catalog-chats-' + index + '" aria-label="' +
+      escape((expanded ? '折叠 ' : '展开 ') + project.name) + '">' + (expanded ? '⌄' : '›') +
+      '</button><button class="catalog-project" type="button" data-catalog-project="' + index + '" title="' +
+      escape(path) + '"><i class="folder-icon" aria-hidden="true"></i><strong>' + escape(project.name) + '</strong></button></div>' +
+      '<div class="catalog-chats" id="catalog-chats-' + index + '"' + (expanded ? '' : ' hidden') + '>' +
+      (expanded ? project.threads.map((thread) => '<button class="catalog-thread" type="button" data-catalog-project="' + index +
+        '" data-catalog-thread="' + escape(thread.id) + '" aria-current="' + (current && selectedThread === thread.id) +
+        '" title="' + escape(thread.name) + '"><span>' + escape(thread.name) + '</span></button>').join('') ||
+        '<p class="muted small catalog-empty">暂无会话</p>' : '') + '</div></section>';
+  }).join('');
+}
+
+function applyPanes() {
+  for (const [pane, sidebar] of [['projects', 'codex-projects'], ['sessions', 'project-sessions']]) {
+    $('map-page').classList.toggle(pane + '-open', panes[pane]);
+    $('toggle-' + pane).setAttribute('aria-expanded', String(panes[pane]));
+    $(sidebar).hidden = !panes[pane];
+  }
+  if (panes.projects) renderCatalog();
 }
 
 function selectNode(key, { center = false, preserveTab = false } = {}) {
@@ -372,23 +414,32 @@ function modal(title, content, label, action) {
 }
 
 async function showResult(id, message, turnId) {
-  selectedThread = id;
-  await refresh();
+  for (let attempt = 0; attempt < 10; attempt++) {
+    await refresh();
+    if (forThread(id)) break;
+    if (!workspace.capabilities.nativeWrites) break;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
   showView('map');
-  const key = turnId ? nodeKey(id, turnId) : forThread(id);
+  const requested = nodeKey(id, turnId);
+  const key = turnId && graph.byKey.has(requested) ? requested : forThread(id);
   if (graph.byKey.has(key)) selectNode(key, { center: true });
   notify(message);
 }
 
 function openNew(prompt = '') {
   if (!workspace?.capabilities.create) return;
+  const native = workspace.capabilities.nativeWrites;
   const content = '<label class="field">会话名称<input name="name" maxlength="80" placeholder="例如：会话地图接口验证"></label>' +
     (workspace.capabilities.send
-      ? '<label class="field">首条消息<textarea name="prompt" maxlength="14000">' + escape(prompt) + '</textarea></label>'
+      ? '<label class="field">首条消息<textarea name="prompt" maxlength="14000"' + (native ? ' required' : '') + '>' +
+        escape(prompt) + '</textarea></label>' +
+        (native ? '<p class="muted small">会话会保存到 Codex 的当前工作区。地图发起的轮次使用只读文件权限。</p>' : '')
       : '<p>当前模式可以创建隔离会话。聊天功能需要为隔离环境配置模型。</p>');
   modal(prompt ? '带交接稿开新会话' : '新建会话', content, '创建', async (data) => {
     const result = await api('/create', { name: data.get('name'), prompt: data.get('prompt') });
-    await showResult(result.id, '已创建会话');
+    await showResult(result.id, '已创建会话', result.turnId);
+    if (native) scheduleActiveRefresh();
   });
 }
 
@@ -475,7 +526,9 @@ $('inspector').addEventListener('click', (event) => {
     modal('从第 ' + turn.number + ' 轮创建分支',
       '<p>继承「' + escape(thread.name) + '」到这一轮的历史。工作目录为 ' +
       escape(thread.cwd) + '，文件仍是当前版本。</p>' +
-      (fromDesktop ? '<p>截至此轮的来源副本和新会话都保存在 Synapse 的隔离区。隔离区使用本项目作为运行目录。</p>' : ''),
+      (fromDesktop ? (workspace.capabilities.nativeWrites
+        ? '<p>Codex 会保存新分支，两端可以查看同一份会话。</p>'
+        : '<p>截至此轮的来源副本和新会话都保存在 Synapse 的隔离区。隔离区使用本项目作为运行目录。</p>') : ''),
       '创建分支', async () => {
         const result = await api('/fork', { threadId: thread.id, turnId: turn.id });
         await showResult(result.id, '已创建分支');
@@ -764,6 +817,11 @@ async function refresh({ quiet = false } = {}) {
   const firstLoad = workspace == null;
   const previousDetail = quiet ? detailState() : null;
   workspace = response;
+  if (firstLoad && workspace.desktopProjects) {
+    const activeProject = workspace.desktopProjects.find((project) =>
+      project.roots.some((path) => sameWorkspace(path, workspace.workspacePath)));
+    if (activeProject) expandedProjects.add(activeProject.roots[0]);
+  }
   const badge = $('mode-badge');
   badge.textContent = { demo: '演示模式', isolated: '项目隔离模式', desktop: '桌面只读' }[workspace.mode];
   badge.title = 'Codex Synapse v' + workspace.version;
@@ -810,6 +868,10 @@ async function refresh({ quiet = false } = {}) {
     updateRoundActions(graph.byKey.get(selected));
   }
   if (firstLoad) saveView();
+  if (firstLoad) {
+    const requestedThread = new URLSearchParams(location.search).get('thread');
+    if (requestedThread && forThread(requestedThread)) selectNode(forThread(requestedThread), { center: true });
+  }
   if (view === 'overview') renderOverview();
 }
 
@@ -890,8 +952,44 @@ setDetails(details);
 if (desktopWindow) {
   document.body.classList.add('native-window');
   $('desktop-switch').hidden = false;
+  $('sidebar-rail').hidden = false;
+  applyPanes();
+  for (const pane of ['projects', 'sessions']) {
+    $('toggle-' + pane).onclick = () => {
+      panes[pane] = !panes[pane];
+      applyPanes();
+      desktopWindow.setPanes(panes).catch(reportError);
+    };
+  }
+  $('codex-project-list').onclick = async (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    try {
+      if (button.hasAttribute('data-catalog-desktop')) {
+        await desktopWindow.switchMode('desktop');
+        return;
+      }
+      const { catalogExpand, catalogProject, catalogThread } = button.dataset;
+      const project = workspace.desktopProjects[catalogExpand ?? catalogProject];
+      if (!project) return;
+      const path = project.roots[0];
+      if (catalogExpand !== undefined) {
+        if (expandedProjects.has(path)) expandedProjects.delete(path);
+        else expandedProjects.add(path);
+        renderCatalog();
+        $('codex-project-list').querySelector('[data-catalog-expand="' + catalogExpand + '"]')?.focus();
+        return;
+      }
+      if (project.roots.some((root) => sameWorkspace(root, workspace.workspacePath))) {
+        if (catalogThread) selectNode(forThread(catalogThread), { center: true });
+        return;
+      }
+      await desktopWindow.openProject(path, catalogThread);
+    } catch (error) { reportError(error); }
+  };
   const pin = $('desktop-options').querySelector('[data-native-action="pin"]');
   desktopWindow.status().then((status) => {
+    if (status.panes) { panes = status.panes; applyPanes(); }
     pin.setAttribute('aria-pressed', String(status.pinned));
     const choices = (status.recentWorkspaces ?? []).filter((path) => status.mode !== 'desktop' || path !== status.workspace);
     if (choices.length) {
@@ -928,6 +1026,7 @@ if (desktopWindow) {
     if (action === 'refresh') refresh().catch(reportError);
     if (action === 'search' && !$('dialog').open) {
       showView('map');
+      if (!panes.sessions) $('toggle-sessions').click();
       $('search').focus();
       $('search').select();
     }
@@ -956,7 +1055,7 @@ function canApplyRefresh() {
 
 function updateDesktopBadge() {
   const badge = $('mode-badge');
-  badge.textContent = desktopSyncError ? '桌面同步待重试' : '桌面只读';
+  badge.textContent = desktopSyncError ? '桌面同步待重试' : (workspace.capabilities.nativeWrites ? 'Codex 同步' : '桌面只读');
   badge.classList.toggle('sync-error', Boolean(desktopSyncError));
   badge.title = (desktopSyncError ? desktopSyncError + '\n' : '') +
     (lastDesktopSync ? '上次读取 Codex 记录 ' + new Date(lastDesktopSync).toLocaleTimeString('zh-CN') + '\n' : '') +

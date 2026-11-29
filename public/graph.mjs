@@ -214,13 +214,16 @@ export function mountGraph(elements, callbacks) {
   });
   viewport.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 && event.button !== 1) return;
+    if (!event.isPrimary || event.target.closest('.map-controls, .map-legend')) return;
     const card = event.target.closest('[data-key]');
-    const node = card ? graph.byKey.get(card.dataset.key) : null;
-    if (event.target.closest('.map-controls, .map-legend') || (node && !event.target.closest('[data-grip]') && event.button === 0)) return;
+    const node = card && event.button === 0 && event.target.closest('[data-grip]')
+      ? graph.byKey.get(card.dataset.key) : null;
     skipClick = false;
-    drag = { id: event.pointerId, clientX: event.clientX, clientY: event.clientY, original: node && event.button === 0 ? { x: node.x, y: node.y } : { ...offset }, node: event.button === 0 ? node : null, moved: false };
+    drag = { id: event.pointerId, clientX: event.clientX, clientY: event.clientY,
+      original: node ? { x: node.x, y: node.y } : { ...offset }, node, moved: false };
     if (event.button === 1) event.preventDefault();
   });
+  viewport.addEventListener('dragstart', (event) => event.preventDefault());
   viewport.addEventListener('pointermove', (event) => {
     if (!drag || drag.id !== event.pointerId) return;
     const dx = event.clientX - drag.clientX, dy = event.clientY - drag.clientY;
@@ -251,6 +254,7 @@ export function mountGraph(elements, callbacks) {
   };
   viewport.addEventListener('pointerup', endDrag);
   viewport.addEventListener('pointercancel', endDrag);
+  viewport.addEventListener('lostpointercapture', endDrag);
   viewport.addEventListener('pointerleave', (event) => { if (!drag?.moved) endDrag(event); });
   viewport.addEventListener('wheel', (event) => {
     if (event.target.closest('.map-controls')) return;
