@@ -68,16 +68,34 @@ function cardLabel(tag, className, value) {
 }
 
 function makeCard(node) {
-  const card = make('button', 'map-card');
-  card.type = 'button';
+  const card = make('article', 'map-card');
+  card.tabIndex = 0;
+  card.setAttribute('role', 'button');
   card.dataset.key = node.key;
   card.dataset.kind = node.thread.kind ?? (node.thread.parent ? 'branch' : 'root');
+  const meta = node.turn?.cardMeta ?? node.thread.cardMeta ?? {};
+  if (meta.starred) card.classList.add('card-starred');
+  if (meta.color) card.style.setProperty('--card-custom', meta.color);
   const top = make('span', 'card-top');
   const grip = cardLabel('span', 'card-grip', '⠿');
   grip.dataset.grip = 'true';
   grip.title = '拖动卡片';
   top.append(make('i', 'dot ' + (node.thread.parent ? 'teal' : 'indigo')),
     cardLabel('span', 'card-thread', node.thread.name), grip);
+  const actions = make('span', 'card-actions');
+  if (node.thread.canSend && !node.thread.archived && node.thread.status !== 'active') {
+    const continueButton = make('button', 'card-action');
+    continueButton.type = 'button'; continueButton.dataset.cardAction = 'continue';
+    continueButton.dataset.cardLabel = '继续'; continueButton.setAttribute('aria-label', '继续会话'); continueButton.title = '继续会话';
+    actions.append(continueButton);
+  }
+  if (node.turn?.canFork && node.thread.canFork && !node.thread.archived && node.thread.status !== 'active' && node.turn.status === 'completed') {
+    const forkButton = make('button', 'card-action');
+    forkButton.type = 'button'; forkButton.dataset.cardAction = 'fork';
+    forkButton.dataset.cardLabel = '分支'; forkButton.setAttribute('aria-label', '从这里分支'); forkButton.title = '从这里分支';
+    actions.append(forkButton);
+  }
+  if (actions.childElementCount) card.append(actions);
   const title = node.turn?.prompt || (node.turn ? '附件消息' : '等待下一轮');
   const excerpt = node.turn?.excerpt || (node.thread.anchor ? '已继承分叉点前的对话' : '发送消息后将在这里显示');
   const round = node.turn ? '第 ' + node.turn.number + ' 轮' : '会话';
@@ -100,6 +118,12 @@ function makeCard(node) {
   prompt.dataset.preview = 'prompt';
   answer.dataset.preview = 'answer';
   card.append(top, prompt, answer, foot);
+  if (actions.childElementCount) {
+    const bottom = make('button', 'card-action card-action-bottom');
+    bottom.type = 'button'; bottom.dataset.cardAction = 'fork'; bottom.title = '从这里分支'; bottom.dataset.cardLabel = '↳ 分支'; bottom.setAttribute('aria-label', '从这里分支');
+    if (!(node.turn?.canFork && node.thread.canFork && !node.thread.archived && node.thread.status !== 'active' && node.turn.status === 'completed')) bottom.hidden = true;
+    card.append(bottom);
+  }
   return card;
 }
 
@@ -165,6 +189,23 @@ export function mountGraph(elements, callbacks) {
         if (text) show(text);
       }
     }, 340);
+  });
+  stage.addEventListener('click', (event) => {
+    const action = event.target.closest('[data-card-action]')?.dataset.cardAction;
+    if (!action) return;
+    const card = event.target.closest('[data-key]');
+    const node = card && graph.byKey.get(card.dataset.key);
+    if (!node) return;
+    event.preventDefault();
+    event.stopPropagation();
+    callbacks.cardAction?.(action, node);
+  });
+  stage.addEventListener('contextmenu', (event) => {
+    const card = event.target.closest('[data-key]');
+    const node = card && graph.byKey.get(card.dataset.key);
+    if (!node) return;
+    event.preventDefault();
+    callbacks.contextMenu?.(node, event.clientX, event.clientY);
   });
   stage.addEventListener('pointerout', (event) => {
     if (hover?.contains(event.target) && !hover.contains(event.relatedTarget)) clearPreview();
@@ -301,7 +342,10 @@ export function mountGraph(elements, callbacks) {
     window.getSelection()?.removeAllRanges();
     const card = event.target.closest('[data-key]');
     const key = event.button === 0 ? card?.dataset.key : undefined;
-    const node = key && event.target.closest('[data-grip]') ? graph.byKey.get(key) : null;
+    const draggableCard = event.target.closest('.map-card') &&
+      !event.target.closest('.card-actions, .card-action');
+    const node = key && (event.target.closest('[data-grip]') ||
+      (settings.cardDragMode === 'card' && draggableCard)) ? graph.byKey.get(key) : null;
     drag = { id: event.pointerId, clientX: event.clientX, clientY: event.clientY,
       original: node ? { x: node.x, y: node.y } : { ...offset }, key, node, moved: false };
     viewport.setPointerCapture(event.pointerId);
@@ -365,6 +409,13 @@ export function mountGraph(elements, callbacks) {
     }
   }, { passive: false });
   viewport.addEventListener('keydown', (event) => {
+    const focusedCard = event.target.closest?.('.map-card');
+    if (focusedCard && !event.ctrlKey && !event.metaKey && !event.altKey &&
+        (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      callbacks.pick(focusedCard.dataset.key);
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
       event.preventDefault();
       window.getSelection()?.removeAllRanges();

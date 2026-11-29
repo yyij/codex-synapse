@@ -135,7 +135,7 @@ async function desktopAssignments(file, home) {
 function readDesktopIndex(db, workspace, includeProjects, requestedProject, assignments) {
   const columns = db.prepare('PRAGMA table_info(threads)').all();
   const names = new Set(columns.map(({ name }) => name));
-  const extras = ['project_id', 'source', 'thread_source', 'attached_thread_parent_id']
+  const extras = ['project_id', 'source', 'thread_source', 'attached_thread_parent_id', 'model']
     .map((name) => names.has(name) ? name : 'NULL AS ' + name).join(', ');
   const fields = 'id, cwd, archived, name, title, first_user_message, updated_at, updated_at_ms, rollout_path, ' + extras;
   const order = ' ORDER BY updated_at_ms DESC, updated_at DESC';
@@ -231,6 +231,14 @@ export async function desktopProvider(root, store, options = {}) {
   let projects = [];
   let projectId;
   let enginePromise;
+  let selectedModel = store.read().settings?.defaultModel || options.model || '';
+  let syncMode = store.read().settings?.syncMode === 'browse' ? 'browse' : 'sync';
+  const capabilities = {
+    fork: true, archive: true, create: Boolean(writer) && syncMode === 'sync',
+    send: Boolean(writer || options.model) && syncMode === 'sync',
+    desktop: true, isolatedFork: true, nativeWrites: Boolean(writer) && syncMode === 'sync',
+    projectCreate: Boolean(writer) && syncMode === 'sync', model: selectedModel || null
+  };
   const engine = () => {
     enginePromise ??= isolatedProvider(root, store, { ...options, experimental: true }).catch((error) => {
       enginePromise = undefined;
@@ -279,6 +287,7 @@ export async function desktopProvider(root, store, options = {}) {
       const eligible = rollout?.id === session.id;
       result.push({
         id: session.id, source: 'desktop', cwd: session.cwd, archived: Boolean(session.archived),
+        model: session.model || null,
         name: session.name || session.title || preview(session.first_user_message, 40) || '未命名会话',
         updated: session.updated_at_ms ?? session.updated_at * 1000,
         parent: (eligible ? rollout.parent : null) ?? session.attached_thread_parent_id,
@@ -347,13 +356,27 @@ export async function desktopProvider(root, store, options = {}) {
 
   return {
     mode: 'desktop',
-    capabilities: {
-      fork: true, archive: true, create: Boolean(writer), send: Boolean(writer || options.model),
-      desktop: true, isolatedFork: true, nativeWrites: Boolean(writer)
+    capabilities,
+    settings() { return { syncMode, defaultModel: selectedModel, models: selectedModel ? [selectedModel] : [] }; },
+    setSettings(value = {}) {
+      syncMode = value.syncMode === 'browse' ? 'browse' : 'sync';
+      selectedModel = typeof value.defaultModel === 'string' ? value.defaultModel.trim().slice(0, 120) : selectedModel;
+      capabilities.fork = syncMode === 'sync';
+      capabilities.archive = Boolean(writer) && syncMode === 'sync';
+      capabilities.create = Boolean(writer) && syncMode === 'sync';
+      capabilities.send = Boolean(writer || selectedModel || options.model) && syncMode === 'sync';
+      capabilities.nativeWrites = Boolean(writer) && syncMode === 'sync';
+      capabilities.projectCreate = Boolean(writer) && syncMode === 'sync';
+      capabilities.model = selectedModel || null;
+      return this.settings();
     },
     list: lists,
     async catalog() { await desktopList(); return projects; },
     async projectIdentity() { await desktopList(); return projectId ?? null; },
+    async createProject(name) {
+      if (!capabilities.projectCreate) throw new Error('当前为只读模式，无法创建 Codex 项目');
+      return writer.project(workspace, name);
+    },
     close: async () => { if (enginePromise) await (await enginePromise.catch(() => null))?.close(); },
     async detail(threadId, turnId) {
       if (isFork(threadId) || store.read().manager?.threadId === threadId) return (await engine()).detail(threadId, turnId);
@@ -430,16 +453,17 @@ export async function desktopProvider(root, store, options = {}) {
       importing = operation.catch(() => {});
       return operation;
     },
-    async create(name, prompt) {
-      if (!writer) throw new Error('请在 Codex 中创建会话');
+    async create(name, prompt, model) {
+      if (!capabilities.create) throw new Error('当前为只读模式，无法创建会话');
       await desktopList();
-      return writer.create(workspace, projectId, name, prompt);
+      return writer.create(workspace, projectId, name, prompt, model || selectedModel);
     },
-    async send(threadId, prompt) {
+    async send(threadId, prompt, model) {
+      if (!capabilities.send) throw new Error('当前为只读模式，无法发送消息');
       if (isFork(threadId) || store.read().manager?.threadId === threadId) return (await engine()).send(threadId, prompt);
       const thread = await personalThread(threadId);
       if (thread.archived || thread.status === 'active') throw new Error('请等待当前轮次结束，或先恢复已归档的会话');
-      return writer.send(thread.cwd, threadId, prompt);
+      return writer.send(thread.cwd, threadId, prompt, model || selectedModel);
     },
     async createManager() {
       return (await engine()).createManager();

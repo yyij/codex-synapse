@@ -5,7 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const initialState = () => ({
-  schema: 1, layout: {}, anchors: {}, focus: {}, decisions: [], groups: [], demoThreads: null, preferences: {}
+  schema: 1, layout: {}, anchors: {}, focus: {}, decisions: [], groups: [], demoThreads: null, preferences: {},
+  mapSettings: {}, shortcuts: [], cardMeta: {}, settings: { syncMode: 'sync', defaultModel: '' }
 });
 
 export async function projectDirectory(root, fragment) {

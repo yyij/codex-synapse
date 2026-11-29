@@ -10,5 +10,10 @@ export function mapSettings(value = {}) {
   const colors = Object.fromEntries(Object.entries(colorOptions).map(([key, setting]) => [
     key, typeof value.colors?.[key] === 'string' && /^#[a-f\d]{6}$/i.test(value.colors[key]) ? value.colors[key] : setting.default
   ]));
-  return { snap: value.snap === true, differentiate: value.differentiate !== false, colors };
+  return {
+    snap: value.snap === true,
+    differentiate: value.differentiate !== false,
+    cardDragMode: value.cardDragMode === 'card' ? 'card' : 'grip',
+    colors
+  };
 }

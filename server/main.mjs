@@ -94,6 +94,7 @@ export async function start(options = {}) {
   };
   const refresh = async () => ({
     ...projectWorkspace(await published(), store.read(), provider), version, workspacePath, pluginUrl,
+    settings: provider.settings?.() ?? store.read().settings ?? { syncMode: 'sync', defaultModel: '' },
     ...(options.nativeDesktop && provider.catalog ? { desktopProjects: await provider.catalog(), projectId: await provider.projectIdentity() } : {})
   });
   async function detail(threadId, turnId) {
@@ -141,13 +142,19 @@ export async function start(options = {}) {
     }
     if (method === 'POST' && path === '/api/create') {
       if (!provider.capabilities.create) throw new ClientError('此只读连接支持在 Codex 内创建会话');
-      return provider.create(string(input.name, 80), string(input.prompt, 14000));
+      return provider.create(string(input.name, 80), string(input.prompt, 14000), string(input.model, 120));
+    }
+    if (method === 'POST' && path === '/api/project/create') {
+      if (!provider.capabilities.projectCreate || !provider.createProject) throw new ClientError('当前连接不支持创建 Codex 项目');
+      const name = string(input.name, 100);
+      if (!name) throw new ClientError('请输入项目名称');
+      return provider.createProject(name);
     }
     if (method === 'POST' && path === '/api/send') {
       const prompt = string(input.prompt, 14000);
       if (!prompt) throw new ClientError('请输入要发送的内容');
       if (!provider.send) throw new ClientError('请在个人 Codex 内发送消息');
-      return provider.send(id(input.threadId), prompt);
+      return provider.send(id(input.threadId), prompt, string(input.model, 120));
     }
     if (method === 'POST' && path === '/api/archive') {
       if (!provider.capabilities.archive) throw new ClientError('请在个人 Codex 内归档');
@@ -240,6 +247,27 @@ export async function start(options = {}) {
     if (method === 'PATCH' && path === '/api/map-settings') {
       const settings = mapSettings(input);
       return store.change((state) => { state.mapSettings = settings; return settings; });
+    }
+    if (method === 'PATCH' && path === '/api/card-meta') {
+      const key = id(input.key);
+      const color = input.color == null || input.color === '' ? null : string(input.color, 20);
+      if (color && !/^#[a-f\d]{6}$/i.test(color)) throw new ClientError('卡片颜色无效');
+      return store.change((state) => {
+        state.cardMeta ??= {};
+        if (!input.starred && !color) delete state.cardMeta[key];
+        else state.cardMeta[key] = { starred: input.starred === true, ...(color ? { color } : {}) };
+        return state.cardMeta[key] ?? null;
+      });
+    }
+    if (method === 'PATCH' && path === '/api/settings') {
+      const syncMode = input.syncMode === 'browse' ? 'browse' : 'sync';
+      const defaultModel = string(input.defaultModel, 120);
+      const settings = { syncMode, defaultModel };
+      return store.change((state) => {
+        state.settings = settings;
+        provider.setSettings?.(settings);
+        return settings;
+      });
     }
     if (method === 'PATCH' && path === '/api/preferences') {
       const camera = input.camera;

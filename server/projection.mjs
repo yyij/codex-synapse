@@ -24,17 +24,22 @@ export function projectWorkspace(threads, state, provider) {
     const inheritedCount = anchor?.inheritedCount ?? 0;
     return {
       id: thread.id, name: thread.name, cwd: thread.cwd, updated: thread.updated,
-      source: thread.source, kind: thread.kind ?? (thread.parent ? 'branch' : 'root'), archived: Boolean(thread.archived), canFork: thread.canFork ?? provider.capabilities.fork,
-      canSend: thread.canSend ?? provider.capabilities.send, canArchive: thread.canArchive ?? provider.capabilities.archive,
+      model: thread.model ?? null,
+      source: thread.source, kind: thread.kind ?? (thread.parent ? 'branch' : 'root'), archived: Boolean(thread.archived),
+      canFork: (thread.canFork ?? provider.capabilities.fork) && provider.capabilities.fork,
+      canSend: (thread.canSend ?? provider.capabilities.send) && provider.capabilities.send,
+      canArchive: (thread.canArchive ?? provider.capabilities.archive) && provider.capabilities.archive,
       status: thread.status ?? 'idle', parent: anchor?.threadId ?? thread.parent ?? null,
       anchor, inheritedCount, totalTurns: thread.turns.length, context: thread.context ?? null,
       focus: state.focus[thread.id] ?? { enabled: false, preset: 'implementation', notes: '' },
+      cardMeta: state.cardMeta?.[thread.id + ':home'] ?? {},
       ...(thread.desktopUrl ? { desktopUrl: thread.desktopUrl } : {}),
       turns: thread.turns.slice(inheritedCount).map((turn, index) => ({
         id: turn.id, ...(turn.nativeIds?.length > 1 ? { nativeIds: turn.nativeIds } : {}),
         number: inheritedCount + index + 1, status: turn.status, time: turn.time,
         prompt: preview(turn.prompt, 104), excerpt: preview(turn.answer, 126), supplements: turn.supplements ?? 0,
         tools: turn.tools?.length ?? 0, compacted: Boolean(turn.compacted), canFork: turn.canFork !== false
+        , cardMeta: state.cardMeta?.[thread.id + ':' + turn.id] ?? {}
       }))
     };
   });
@@ -44,6 +49,7 @@ export function projectWorkspace(threads, state, provider) {
     capabilities: provider.capabilities,
     threads: projected, layout: state.layout, preferences: state.preferences,
     decisions: state.decisions, groups: state.groups ?? [], shortcuts: state.shortcuts ?? defaultShortcuts, mapSettings: state.mapSettings ?? {},
+    cardMeta: state.cardMeta ?? {},
     stats: {
       threads: active.length,
       branches: active.filter((thread) => thread.parent).length,

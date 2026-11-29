@@ -45,6 +45,7 @@
     <nav id="sidebar-rail" class="sidebar-rail" aria-label="侧栏" hidden>
       <button id="toggle-projects" class="icon-button" aria-controls="codex-projects" aria-expanded="false" aria-label="Codex 工作区" title="Codex 工作区"><span class="folder-icon" aria-hidden="true"></span></button>
       <button id="toggle-sessions" class="icon-button" aria-controls="project-sessions" aria-expanded="true" aria-label="项目会话" title="项目会话"><span aria-hidden="true">▤</span></button>
+      <button id="rail-settings" class="icon-button rail-settings" type="button" title="应用设置" aria-label="应用设置">⚙</button>
     </nav>
     <aside class="sidebar codex-projects" id="codex-projects" aria-label="Codex 工作区" hidden>
       <div class="sidebar-head"><h1>Codex 工作区</h1></div>
@@ -64,6 +65,7 @@
       <div class="sidebar-foot">
         <label class="check"><input id="show-archived" type="checkbox"> 显示归档</label>
         <span id="thread-count"></span>
+        <button id="open-settings" class="icon-button" type="button" title="应用设置" aria-label="应用设置">⚙</button>
       </div>
     </aside>
     <section class="map-column" aria-label="会话画布">
@@ -109,7 +111,9 @@
     <aside class="inspector" id="inspector" aria-label="轮次详情"></aside>
   </main>
   <main id="overview-page" class="overview" hidden></main>
+  <main id="settings-page" class="settings-page" hidden></main>
   <dialog id="dialog" class="modal"><div id="dialog-content"></div></dialog>
+  <menu id="card-context-menu" class="card-context-menu" hidden></menu>
   <div id="card-preview" class="card-preview" role="tooltip" hidden><strong></strong><p></p></div>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>

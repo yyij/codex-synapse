@@ -221,6 +221,7 @@ async function pages(rpc, method, params) {
 export async function isolatedProvider(root, store, {
   model, executable, runtimeDirectory = '.runtime', onDiagnostic, experimental = false
 } = {}) {
+  let selectedModel = store.read().settings?.defaultModel || model || '';
   const [home, temp] = await Promise.all([
     projectDirectory(root, runtimeDirectory + '/codex-home'),
     projectDirectory(root, runtimeDirectory + '/codex-tmp')
@@ -249,10 +250,11 @@ export async function isolatedProvider(root, store, {
     }
     return thread;
   };
+  const capabilities = { fork: true, archive: true, create: true, send: Boolean(selectedModel), desktop: false, model: selectedModel || null };
   const safeTurn = { cwd: root, approvalPolicy: 'never', sandbox: 'read-only' };
   const fork = async ({ threadId, turnId, path }) => {
     const { thread } = await rpc.request('thread/fork', {
-      threadId, lastTurnId: turnId, ...(path ? { path } : {}), ...safeTurn, excludeTurns: true, ...(model ? { model } : {})
+      threadId, lastTurnId: turnId, ...(path ? { path } : {}), ...safeTurn, excludeTurns: true, ...(selectedModel ? { model: selectedModel } : {})
     });
     const anchor = { threadId, turnId };
     await store.change((state) => { state.anchors[thread.id] = anchor; });
@@ -260,7 +262,14 @@ export async function isolatedProvider(root, store, {
   };
   return {
     mode: 'isolated',
-    capabilities: { fork: true, archive: true, create: true, send: Boolean(model), desktop: false, model: model ?? null },
+    capabilities,
+    settings() { return { syncMode: 'sync', defaultModel: selectedModel, models: selectedModel ? [selectedModel] : [] }; },
+    setSettings(value = {}) {
+      selectedModel = typeof value.defaultModel === 'string' ? value.defaultModel.trim().slice(0, 120) : selectedModel;
+      capabilities.send = Boolean(selectedModel);
+      capabilities.model = selectedModel || null;
+      return { syncMode: 'sync', defaultModel: selectedModel, models: selectedModel ? [selectedModel] : [] };
+    },
     close: rpc.close,
     async list() {
       const [active, archived] = await Promise.all([readThreads(false), readThreads(true)]);
@@ -270,6 +279,7 @@ export async function isolatedProvider(root, store, {
         const batch = sessions.slice(index, index + 4);
         result.push(...await Promise.all(batch.map(async ([thread, isArchived]) => ({
           id: thread.id, source: 'isolated', cwd: thread.cwd, archived: isArchived,
+          model: thread.model ?? null,
           name: thread.name || preview(thread.preview, 40) || '未命名会话',
           updated: thread.updatedAt * 1000, parent: thread.forkedFromId,
           status: thread.status?.type ?? 'idle', context: contexts.get(thread.id),
@@ -305,11 +315,12 @@ export async function isolatedProvider(root, store, {
     async importFork(threadId, turnId, verifiedCopy) {
       return fork({ threadId, turnId, path: await this.retainSource(verifiedCopy) });
     },
-    async create(name, prompt) {
-      if (prompt && !model) throw new Error('先为隔离模式设置模型并登录，再发送交接内容');
-      const { thread } = await rpc.request('thread/start', { ...safeTurn, ...(model ? { model } : {}) });
+    async create(name, prompt, selected) {
+      const chosen = selected || selectedModel;
+      if (prompt && !chosen) throw new Error('先为隔离模式设置模型并登录，再发送交接内容');
+      const { thread } = await rpc.request('thread/start', { ...safeTurn, ...(chosen ? { model: chosen } : {}) });
       if (name) await rpc.request('thread/name/set', { threadId: thread.id, name });
-      if (prompt) await this.send(thread.id, prompt);
+      if (prompt) await this.send(thread.id, prompt, chosen);
       return { id: thread.id };
     },
     createManager() {
@@ -323,16 +334,17 @@ export async function isolatedProvider(root, store, {
       if (turn.status === 'completed' && thread.status?.type === 'active') return { status: 'inProgress' };
       return { status: turn.status, message: turn.error?.message };
     },
-    async send(threadId, prompt) {
-      if (!model) throw new Error('隔离模式尚未启用模型');
+    async send(threadId, prompt, selected) {
+      const chosen = selected || selectedModel;
+      if (!chosen) throw new Error('隔离模式尚未启用模型');
       if (sending.has(threadId)) throw new Error('此会话已有消息在发送');
       sending.add(threadId);
       try {
         const thread = await readThread(threadId);
         if (thread.status?.type === 'active') throw new Error('请等待当前轮次结束');
-        await rpc.request('thread/resume', { threadId, ...safeTurn, model, excludeTurns: true });
+        await rpc.request('thread/resume', { threadId, ...safeTurn, model: chosen, excludeTurns: true });
         const { turn } = await rpc.request('turn/start', {
-          threadId, model, cwd: root, approvalPolicy: 'never',
+          threadId, model: chosen, cwd: root, approvalPolicy: 'never',
           sandboxPolicy: { type: 'readOnly' }, input: [{ type: 'text', text: prompt, text_elements: [] }]
         });
         return { id: threadId, turnId: turn.id };
