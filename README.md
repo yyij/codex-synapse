@@ -1,64 +1,89 @@
 # Codex Synapse
 
-本地 Codex 会话地图。按轮次阅读历史，在画布上查看分叉、整理分支重点并制作交接稿。
+**English | [简体中文](./README.zh-CN.md)**
 
-## Windows 独立应用
+Codex Synapse is a local conversation map for OpenAI Codex. It shows where a line of work started, which turns are shared by multiple branches, and what each branch decided. It is useful for long investigations, alternative implementations, and handing a project over to another session.
 
-解压 Windows x64 便携包后双击 **Codex Synapse.exe**，即可进入独立窗口。应用会启动自己的本地服务，并在退出时关闭它。可在工作区菜单切换本机 Codex 会话、演示和项目隔离会话。安装和验证细节见[Windows 应用指南](docs/windows-app.md)。
+![Codex Synapse demo showing the project session list, branch map, and turn details](./docs/assets/conversation-map.png)
 
-Windows 应用的 **本机 Codex 会话** 支持原生会话的创建、接续和分支。左侧 **Codex 工作区** 与 **项目会话** 可分别打开或并排查看。
+*The browser demo uses bundled fictional conversations. The application interface is currently in Simplified Chinese.*
 
-## 从 Codex 打开
+## Quick start
 
-在 ChatGPT 桌面应用的 Codex 模式中打开本项目，选择本地环境 **Codex Synapse**，然后从顶部操作运行 **打开 Synapse Windows 应用** 或 **打开 Synapse 会话地图**。也可以在本项目的 Codex 对话中输入 `$synapse-map 打开 Windows 应用`。
+1. Install [Node.js](https://nodejs.org/) **22.19.0 or later**, then open a terminal in the repository root. The browser demo has no npm dependencies and needs no Codex login.
+2. Start the demo.
 
-普通 PowerShell 使用同一个启动器：
+   ```sh
+   node server/main.mjs demo 4318
+   ```
 
-```powershell
-node scripts/launcher.mjs start --mode desktop --open
-node scripts/launcher.mjs status --mode desktop
-node scripts/launcher.mjs stop --mode desktop
-```
+3. Open [the demo map](http://127.0.0.1:4318). Select a turn to see the response and tools, then choose **从这里分支** to create a separate branch from that turn. The initial demo shows three conversations and seven visible cards. Its replies are simulated. Press **Ctrl+C** in the terminal to stop the server.
 
-启动器复用相同工作区的服务。桌面模式默认使用 4317，演示模式使用 4318，隔离模式使用 4319。要查看其他工作区，可在启动时加 `--workspace <绝对目录>`，必要时再指定 `--port <端口>`。Work 中的可选插件入口、Windows 配置清单和回退方法见[桌面接入指南](docs/desktop-integration.md)。
+## What you can do
 
-## 启动
+- Search, pan, zoom, fold descendants, and focus on one conversation. Branch edges use the stored fork point when available.
+- Inspect turns and tool output, quote part of a reply, and organize project notes, decisions, and handoff drafts.
+- In the Windows app, browse the Codex workspace catalog and the current project's sessions in independently collapsible panes. Open a native session in Codex, or use the app to create, continue, and fork supported sessions.
+- Use the browser to inspect saved desktop history or choose an isolated App Server for a separate set of sessions.
 
-需要 Node.js 22.19 或更高版本。Windows 下在项目目录执行：
+| Mode | Where it runs | Session behavior |
+| --- | --- | --- |
+| Demo | Browser or Windows app | Uses bundled fictional history and simulated replies. |
+| Native Codex | Windows app | Reads saved project history and sends supported operations to a local Codex App Server. A turn started by Synapse uses read-only file permissions. |
+| Desktop history | Browser | Reads saved history for the selected directory and opens source sessions in Codex. Supported forks are written to the project-isolated store. |
+| Isolated Codex | Browser or Windows app | Uses a project-local Codex store. Sending requires a configured model and credentials. |
 
-```powershell
-node server/main.mjs
-```
+## Windows app
 
-打开 [本地会话地图](http://127.0.0.1:4317)。默认演示模式包含三条虚构会话，适合体验分叉、追问、归档、聚焦会话和跨分支交接。这些操作全部使用本地数据。
-
-如果需要连接实际的 Codex App Server：
-
-```powershell
-node server/main.mjs isolated
-```
-
-隔离模式启动项目自己的 App Server。会话和认证目录在项目的 `.runtime/codex-home` 下，临时目录在 `.runtime/codex-tmp`。地图布局、分支锚点、重点和项目决定保存在 `.synapse`。隔离模式的模型发送必须显式配置，在配置前可以读取或创建无消息的会话。
-
-如果需要查看个人桌面端已保存的会话，运行 `node server/main.mjs desktop`。默认读取与本项目工作目录匹配的本机会话。可用 `SYNAPSE_WORKSPACE` 指定另一个要查看的工作目录，或用 `SYNAPSE_DESKTOP_HOME` 指定明确的数据源目录。点原会话可跳回 Codex。支持本地历史的已完成轮次可以从画布创建隔离分支，隔离分支使用本项目作为运行目录。
-
-## 当前版本
-
-- 会话与分支图，查找、平移、缩放、拖拽定位、折叠和聚焦。
-- 已确认轮次的分叉锚点。共享历史在地图上出现一次。
-- 轮次和工具详情按需读取。分支有独立的重点预设及补充记录。
-- 项目总览和单独的统筹对话，支持统计、跨分支汇总、可采纳的分组建议、带来源的决定和可编辑交接稿。
-- 对所选回复片段进行显式跨分支引用。在详情面板可以复制隔离 Codex CLI 恢复命令。
-- 可将已编辑的交接稿保存到项目，再打开预填的 Codex 桌面草稿。
-- 项目隔离模式与桌面会话只读模式。详见回退指南。
-
-## 验证
+The portable build targets **Windows x64** and bundles Electron. Node.js, PowerShell, and the Windows `curl.exe` and `tar.exe` tools are needed to build it. The extracted application includes its own runtime.
 
 ```powershell
-node --test test/*.test.mjs
-node test/browser.mjs
+npm run build:windows
 ```
 
-浏览器测试用本机 Chromium（Chrome 或 Edge），采用项目内临时配置和模拟会话。截图放在 `.runtime/qa`。原生协议测试在项目隔离区连接本地流式回复夹具。测试不调用在线模型。
+Open the output path in `.runtime/dist/latest.json` or extract the whole generated ZIP and run **Codex Synapse.exe**. To switch to a newer build, exit the older app window first. Select **本机 Codex 会话** and pick a project to use native integration. Native operations require a compatible local Codex installation, and model-backed turns use its configuration.
 
-[迭代记录](CHANGELOG.md) · [实施路线](docs/roadmap.md) · [Codex 接入与回退指南](docs/codex-rollback.md)
+See the [Windows guide](./docs/windows-app.md), [desktop integration guide](./docs/desktop-integration.md), and [data and rollback guide](./docs/codex-rollback.md) in Chinese.
+
+## Architecture and source layout
+
+```mermaid
+flowchart LR
+    UI["Browser or Electron renderer"] --> HTTP["Loopback Node.js server"]
+    HTTP --> Map["Projection, project notes and handoffs"]
+    Map --> Settings["Project-local map state"]
+    HTTP --> Provider["Demo, desktop or isolated provider"]
+    Provider --> Fixture["Bundled demo fixtures"]
+    Provider --> Snapshot["Read-only SQLite snapshots"]
+    Provider --> RPC["Codex App Server"]
+```
+
+JavaScript ES modules and Node.js provide the server and JSON-RPC client. Node's SQLite module reads snapshots of the saved desktop history. The renderer uses DOM cards for interaction and Canvas 2D for the edges. It mounts cards near the viewport and fetches full turns on demand. Electron supplies the compact Windows shell around the local renderer.
+
+| Path | Purpose |
+| --- | --- |
+| `server/` | Local HTTP API, session providers, graph projection, and project state |
+| `public/` | Conversation map and project overview |
+| `desktop/` | Electron shell and Windows controls |
+| `scripts/` | Launchers, Windows build, and optional local plugin packaging |
+| `test/` | Core tests, protocol fixtures, and browser/Windows acceptance tests |
+| `docs/` | Usage, architecture notes, roadmap, and screenshots |
+
+## Verification and limitations
+
+```sh
+npm test
+npm run test:browser
+```
+
+The browser test uses installed Chromium, Chrome, or Edge. Set `SYNAPSE_BROWSER` to its executable path if needed. It covers navigation, branching, cross-pane drag behavior, and a synthetic history with 825 turns. Tests for Codex App Server use project-local stores and a loopback model fixture. They skip when a compatible Codex CLI is unavailable. On Windows, run `npm run test:windows` after building the app to verify the packaged interface.
+
+Synapse serves the interface on `127.0.0.1`. Desktop compatibility depends on the local Codex database schema and App Server protocol. The map refreshes saved history periodically. Codex can retain ownership of a running thread, in which case continue it directly in Codex. The portable Windows executable is unsigned. See the [roadmap](./docs/roadmap.md) for planned work and [contribution guide](./CONTRIBUTING.md) for development checks.
+
+## License
+
+Released under the [MIT License](./LICENSE). The Windows build includes Electron and preserves its bundled license notices.
+
+## Acknowledgments
+
+The conversation-map concept and branch-oriented workflow were inspired by **liangmianya's [dsh-synapse](https://github.com/liangmianya/dsh-synapse)**, a visual conversation workspace for DeepSeek Harness. Credit for the original project and its design goes to its maintainers and contributors. Codex Synapse is an independent implementation for OpenAI Codex, with its own desktop shell and Codex integration. The reference project publishes its own [MIT license](https://github.com/liangmianya/dsh-synapse/blob/main/LICENSE).

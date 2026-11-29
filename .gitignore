@@ -1,3 +1,8 @@
 .runtime/
 .synapse/
 node_modules/
+.env
+.env.*
+!.env.example
+/codex-synapse.doc
+/codex-synapes.doc

@@ -1,11 +1,10 @@
 # Windows 与桌面接入
 
-## 这台电脑的配置
+## Windows 环境
 
-- 安装了独立的 Node.js **24.22.3 LTS Windows x64**。目录为 `%LOCALAPPDATA%\Programs\NodeJS-24\node-v24.22.3-win-x64`，来源是 Node.js 官方 ZIP。安装前使用官方 SHA-256 核验归档。
-- 在当前用户的 `HKCU\Environment\Path` 追加了这个目录，保留原始条目顺序和 `REG_EXPAND_SZ` 类型。使用系统和用户 PATH 重建了普通 PowerShell，确认 `node`、`npm.cmd` 和 `node:sqlite` 可用。已打开的终端需重新打开以获取新 PATH。
-- 安装记录保存于项目内 `.runtime/windows-setup/node-path.json`。包含原始 PATH、追加的条目、安装目录和 SHA-256，按本地运行数据排除在 Git 之外。
-- Codex 使用系统中已注册的 ChatGPT 桌面版 CLI。需要指定另一版本时，可在启动当前项目的终端设置 `SYNAPSE_CODEX`。个人 Codex 的安装、认证和全局配置保持原样。
+- 从源码运行或生成插件需要 Node.js 22.19.0 或更高版本。可从 Node.js 官网安装，或用 `scripts/setup-windows-node.ps1` 安装脚本固定的 Windows x64 版本。
+- 安装脚本校验官方 ZIP 的 SHA-256，安装至当前用户目录并追加用户 PATH。记录写入本地 `.runtime/windows-setup/node-path.json`。重新打开终端后，可用 `node --version` 检查。
+- 接入优先查找已安装的 Codex 桌面 CLI。也可将 `SYNAPSE_CODEX` 指向已有的兼容 CLI。
 
 [Node.js 官方发布文件](https://nodejs.org/download/release/v24.22.3/)
 
@@ -18,7 +17,7 @@
 
 ## ChatGPT Work 的可选入口
 
-项目有一个本地插件，提供打开地图和查询状态两个工具。这台电脑上的插件包已经生成。重新克隆或移动项目目录后，可运行：
+项目有一个本地插件，提供打开地图和查询状态两个工具。克隆或移动项目目录后，可运行：
 
 ```powershell
 node scripts/package-desktop-plugin.mjs

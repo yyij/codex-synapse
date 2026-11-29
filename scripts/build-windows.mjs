@@ -56,7 +56,7 @@ const folder = await projectDirectory(root, location);
 await run('tar.exe', ['-xf', archive, '-C', folder], { windowsHide: true });
 const code = await projectDirectory(root, location + '/resources/app');
 await run(process.execPath, [join(root, 'scripts/write-windows-icon.mjs')], { cwd: root, windowsHide: true });
-for (const entry of ['package.json', 'desktop', 'server', 'public']) {
+for (const entry of ['package.json', 'LICENSE', 'desktop', 'server', 'public']) {
   await cp(join(root, entry), join(code, entry), { recursive: true, errorOnExist: true, force: false });
 }
 await writeFile(join(code, 'project-location.json'), JSON.stringify({ relative: relative(folder, root) }) + '\n');
