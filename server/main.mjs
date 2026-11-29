@@ -8,6 +8,8 @@ import { isolatedProvider } from './codex.mjs';
 import { createBrief, projectWorkspace } from './projection.mjs';
 import { openStore, projectDirectory } from './store.mjs';
 import { createManager } from './manager.mjs';
+import { checkAttachment } from './chat-content.mjs';
+import { mapSettings } from '../public/map-settings.mjs';
 
 const project = fileURLToPath(new URL('..', import.meta.url));
 const { version } = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
@@ -16,7 +18,8 @@ const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/app.mjs', ['app.mjs', 'text/javascript; charset=utf-8']],
-  ['/graph.mjs', ['graph.mjs', 'text/javascript; charset=utf-8']]
+  ['/graph.mjs', ['graph.mjs', 'text/javascript; charset=utf-8']],
+  ['/map-settings.mjs', ['map-settings.mjs', 'text/javascript; charset=utf-8']]
 ]);
 const MAX_BODY = 65536;
 const nonIdentifier = new Set(['__proto__', 'constructor', 'prototype']);
@@ -30,13 +33,13 @@ const point = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) 
 
 class ClientError extends Error {}
 
-async function jsonBody(request) {
+async function jsonBody(request, limit = MAX_BODY) {
   if (!request.headers['content-type']?.startsWith('application/json')) throw new ClientError('请求正文必须为 JSON');
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new ClientError('请求过大');
+    if (size > limit) throw new ClientError('请求过大');
     chunks.push(chunk);
   }
   try {
@@ -64,7 +67,8 @@ export async function start(options = {}) {
   const directory = await projectDirectory(root, options.dataDirectory ?? '.synapse');
   const workspacePath = mode === 'desktop' && options.workspaceDirectory ? await realpath(options.workspaceDirectory) : root;
   const alternate = workspacePath === root ? '' : '-' + createHash('sha256').update(workspacePath).digest('hex').slice(0, 12);
-  const store = await openStore(join(directory, mode + alternate + '.json'));
+  const identity = options.projectScopedData ? '-' + createHash('sha256').update(options.projectId).digest('hex').slice(0, 12) : '';
+  const store = await openStore(join(directory, mode + alternate + identity + '.json'));
   const provider = mode === 'demo' ? demoProvider(store) :
     mode === 'isolated' ? await isolatedProvider(root, store, options) :
     await (await import('./desktop.mjs')).desktopProvider(root, store, options);
@@ -90,8 +94,17 @@ export async function start(options = {}) {
   };
   const refresh = async () => ({
     ...projectWorkspace(await published(), store.read(), provider), version, workspacePath, pluginUrl,
-    ...(options.nativeDesktop && provider.catalog ? { desktopProjects: await provider.catalog() } : {})
+    ...(options.nativeDesktop && provider.catalog ? { desktopProjects: await provider.catalog(), projectId: await provider.projectIdentity() } : {})
   });
+  async function detail(threadId, turnId) {
+    const result = await provider.detail(threadId, turnId);
+    if (!result) throw new ClientError('找不到该轮次');
+    if (!result.messages) return result;
+    const messages = await Promise.all(result.messages.map(async (message) => ({
+      ...message, ...(message.files ? { files: await Promise.all(message.files.map(checkAttachment)) } : {})
+    })));
+    return { ...result, messages };
+  }
 
   async function route(request, url) {
     const path = url.pathname;
@@ -112,12 +125,10 @@ export async function start(options = {}) {
     if (method === 'GET' && path === '/api/workspace') return refresh();
     if (method === 'GET' && path === '/api/manager') return manager.view();
     if (method === 'GET' && path === '/api/turn') {
-      const detail = await provider.detail(id(url.searchParams.get('thread')), id(url.searchParams.get('turn')));
-      if (!detail) throw new ClientError('找不到该轮次');
-      return detail;
+      return detail(id(url.searchParams.get('thread')), id(url.searchParams.get('turn')));
     }
     if (!['POST', 'PATCH'].includes(method)) return undefined;
-    const input = await jsonBody(request);
+    const input = await jsonBody(request, path === '/api/layout/changes' ? 2 * 1024 * 1024 : MAX_BODY);
     if (method === 'POST' && path === '/api/manager') {
       if (!Array.isArray(input.threadIds) || input.threadIds.length > 8) throw new ClientError('最多可选择 8 个会话');
       const prompt = string(input.prompt, 1500);
@@ -206,6 +217,30 @@ export async function start(options = {}) {
     if (method === 'PATCH' && path === '/api/layout/reset') {
       return store.change((state) => { state.layout = {}; return { ok: true }; });
     }
+    if (method === 'PATCH' && path === '/api/layout/changes') {
+      if (!Array.isArray(input.changes) || input.changes.length > 5000) throw new ClientError('布局更改无效');
+      const coordinate = (value) => {
+        if (value === null) return null;
+        if (!point(value?.x) || !point(value?.y)) throw new ClientError('画布坐标无效');
+        return { x: value.x, y: value.y };
+      };
+      const changes = input.changes.map((change) => ({ key: id(change?.key), from: coordinate(change?.from), to: coordinate(change?.to) }));
+      return store.change((state) => {
+        for (const { key, from } of changes) {
+          const current = state.layout[key] ?? null;
+          if (current?.x !== from?.x || current?.y !== from?.y) throw new Error('其他窗口已更改布局，请刷新后重试');
+        }
+        for (const { key, to } of changes) {
+          if (to) state.layout[key] = to;
+          else delete state.layout[key];
+        }
+        return state.layout;
+      });
+    }
+    if (method === 'PATCH' && path === '/api/map-settings') {
+      const settings = mapSettings(input);
+      return store.change((state) => { state.mapSettings = settings; return settings; });
+    }
     if (method === 'PATCH' && path === '/api/preferences') {
       const camera = input.camera;
       if (!camera || !point(camera.x) || !point(camera.y) || camera.scale < .22 || camera.scale > 2.5 ||
@@ -268,7 +303,14 @@ export async function start(options = {}) {
   }
   return {
     url: 'http://127.0.0.1:' + server.address().port,
-    close, catalog: provider.catalog
+    close, catalog: provider.catalog,
+    async attachmentPath(threadId, turnId, message, file) {
+      if (!Number.isSafeInteger(message) || !Number.isSafeInteger(file) || message < 0 || file < 0) throw new ClientError('附件标识无效');
+      const result = await detail(id(threadId), id(turnId));
+      const attachment = result.messages?.[message]?.files?.[file];
+      if (!attachment?.exists) throw new ClientError('文件不存在或当前无法访问');
+      return attachment.path;
+    }
   };
 }
 

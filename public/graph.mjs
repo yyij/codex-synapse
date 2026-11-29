@@ -1,3 +1,5 @@
+import { mapSettings } from './map-settings.mjs';
+
 const WIDTH = 224;
 const HEIGHT = 148;
 const STRIDE_X = 264;
@@ -35,7 +37,7 @@ export function buildGraph(threads, positions = {}, lanes = new Map()) {
       return item;
     });
     rows.set(thread.id, items);
-    if (from) edges.push({ from: from.key, to: items[0].key, kind: anchor ? 'branch' : 'unknown' });
+    if (from) edges.push({ from: from.key, to: items[0].key, kind: thread.kind === 'side' ? 'side' : anchor ? 'branch' : 'unknown' });
     for (let index = 1; index < items.length; index++) {
       edges.push({ from: items[index - 1].key, to: items[index].key, kind: 'follow' });
     }
@@ -43,7 +45,7 @@ export function buildGraph(threads, positions = {}, lanes = new Map()) {
   function findTurn(threadId, turnId, trail = new Set()) {
     if (trail.has(threadId)) return undefined;
     trail.add(threadId);
-    const exact = byKey.get(nodeKey(threadId, turnId));
+    const exact = byKey.get(nodeKey(threadId, turnId)) ?? rows.get(threadId)?.find((node) => node.turn?.nativeIds?.includes(turnId));
     if (exact) return exact;
     const prior = byThread.get(threadId)?.anchor;
     return prior ? findTurn(prior.threadId, turnId, trail) : undefined;
@@ -69,30 +71,40 @@ function makeCard(node) {
   const card = make('button', 'map-card');
   card.type = 'button';
   card.dataset.key = node.key;
+  card.dataset.kind = node.thread.kind ?? (node.thread.parent ? 'branch' : 'root');
   const top = make('span', 'card-top');
   const grip = cardLabel('span', 'card-grip', '⠿');
   grip.dataset.grip = 'true';
   grip.title = '拖动卡片';
   top.append(make('i', 'dot ' + (node.thread.parent ? 'teal' : 'indigo')),
     cardLabel('span', 'card-thread', node.thread.name), grip);
-  const title = node.turn?.prompt || (node.turn ? '系统事件' : '等待下一轮');
+  const title = node.turn?.prompt || (node.turn ? '附件消息' : '等待下一轮');
   const excerpt = node.turn?.excerpt || (node.thread.anchor ? '已继承分叉点前的对话' : '发送消息后将在这里显示');
   const round = node.turn ? '第 ' + node.turn.number + ' 轮' : '会话';
   const foot = make('span', 'card-foot');
   const flags = [];
+  if (card.dataset.kind === 'side') flags.push('临时对话');
   if (node.turn?.tools) flags.push(node.turn.tools + ' 个工具');
-  if (node.turn?.compacted) flags.push('已压缩');
-  if (node.turn?.status === 'inProgress') flags.push('进行中');
+  if (node.turn?.supplements) flags.push('补充 ' + node.turn.supplements + ' 条');
+  const status = make('span', 'card-flags');
+  status.append(cardLabel('span', '', flags.join(' · ')));
+  if (node.turn?.compacted) status.append(cardLabel('span', 'card-compacted', '已压缩'));
+  if (node.turn?.status === 'inProgress') status.append(cardLabel('span', 'card-running', '进行中'));
   foot.append(cardLabel('b', '', round),
-    cardLabel('span', node.turn?.status === 'inProgress' ? 'pending' : '', flags.join(' · ')));
+    status);
   card.setAttribute('aria-label', [node.thread.name, round, title, ...flags].join('，'));
   card.setAttribute('aria-description', excerpt);
-  card.append(top, cardLabel('span', 'card-title', title), cardLabel('span', 'card-excerpt', excerpt), foot);
+  const prompt = cardLabel('span', 'card-title', title);
+  const answer = cardLabel('span', 'card-excerpt', excerpt);
+  top.querySelector('.card-thread').dataset.preview = 'thread';
+  prompt.dataset.preview = 'prompt';
+  answer.dataset.preview = 'answer';
+  card.append(top, prompt, answer, foot);
   return card;
 }
 
 export function mountGraph(elements, callbacks) {
-  const { viewport, stage, canvas, value } = elements;
+  const { viewport, stage, canvas, value, tooltip } = elements;
   let graph = { nodes: [], edges: [], byKey: new Map() };
   let visible = new Set();
   let selected = null;
@@ -102,6 +114,61 @@ export function mountGraph(elements, callbacks) {
   let offset = { x: 0, y: 0 };
   let drag = null;
   let fitOnRender = true;
+  let settings = mapSettings();
+  let hover;
+  let hoverTimer;
+  const camera = () => ({ ...offset, scale });
+  const color = (kind) => settings.differentiate ? settings.colors[kind] : '#758199';
+
+  function clearPreview() {
+    clearTimeout(hoverTimer);
+    if (hover) hover.classList.remove('preview-scroll', 'preview-single');
+    hover = null;
+    tooltip.hidden = true;
+  }
+
+  stage.addEventListener('pointerover', (event) => {
+    const label = event.target.closest('[data-preview]');
+    if (!label || hover === label || event.pointerType === 'touch' || drag) return;
+    clearPreview();
+    hover = label;
+    hoverTimer = setTimeout(async () => {
+      if (hover !== label || !label.isConnected) return;
+      label.style.setProperty('--preview-height', label.offsetHeight + 'px');
+      label.classList.add('preview-single');
+      const font = getComputedStyle(label);
+      const context = canvas.getContext('2d');
+      context.save();
+      context.font = font.fontWeight + ' ' + font.fontSize + ' ' + font.fontFamily;
+      const overflow = Math.max(label.scrollWidth, context.measureText(label.dataset.cardLabel).width) - label.clientWidth;
+      context.restore();
+      if (overflow > 1) {
+        label.style.setProperty('--preview-shift', '-' + (overflow + 4) + 'px');
+        label.classList.add('preview-scroll');
+      } else label.classList.remove('preview-single');
+      const type = label.dataset.preview;
+      const heading = { thread: '会话标题', prompt: '用户提问', answer: 'Codex 回复' }[type];
+      const show = (text) => {
+        if (hover !== label || !label.isConnected) return;
+        const bounds = label.getBoundingClientRect();
+        tooltip.querySelector('strong').textContent = heading;
+        tooltip.querySelector('p').textContent = text.slice(0, 1400);
+        tooltip.hidden = false;
+        tooltip.style.left = Math.max(8, Math.min(bounds.left, innerWidth - tooltip.offsetWidth - 10)) + 'px';
+        tooltip.style.top = (bounds.bottom + tooltip.offsetHeight + 12 < innerHeight
+          ? bounds.bottom + 8 : Math.max(6, bounds.top - tooltip.offsetHeight - 8)) + 'px';
+      };
+      show(label.dataset.cardLabel);
+      const node = graph.byKey.get(label.closest('[data-key]').dataset.key);
+      if (type !== 'thread' && node?.turn) {
+        const text = await callbacks.preview?.(node, type).catch(() => '');
+        if (text) show(text);
+      }
+    }, 340);
+  });
+  stage.addEventListener('pointerout', (event) => {
+    if (hover?.contains(event.target) && !hover.contains(event.relatedTarget)) clearPreview();
+  });
 
   const draw = () => {
     frame = 0;
@@ -135,9 +202,9 @@ export function mountGraph(elements, callbacks) {
       ctx.beginPath();
       ctx.moveTo(sx, sy);
       ctx.bezierCurveTo(sx + ease, sy, tx - ease, ty, tx, ty);
-      ctx.strokeStyle = edge.kind === 'branch' ? '#73b6ad' : highlight ? '#8273e7' : '#aab8d6';
+      ctx.strokeStyle = edge.kind === 'side' ? color('side') : edge.kind === 'branch' ? color('branch') : highlight ? '#8273e7' : '#aab8d6';
       ctx.lineWidth = highlight ? 2.1 : 1.5;
-      ctx.setLineDash(edge.kind === 'unknown' ? [5, 5] : []);
+      ctx.setLineDash(edge.kind === 'unknown' || edge.kind === 'side' ? [5, 5] : []);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.beginPath();
@@ -147,7 +214,9 @@ export function mountGraph(elements, callbacks) {
       ctx.stroke();
     }
     stage.style.transform = 'translate(' + offset.x + 'px,' + offset.y + 'px) scale(' + scale + ')';
-    viewport.style.backgroundPosition = (offset.x % 20) + 'px ' + (offset.y % 20) + 'px';
+    const grid = (settings.snap ? 20 * scale : 20);
+    viewport.style.backgroundSize = grid + 'px ' + grid + 'px';
+    viewport.style.backgroundPosition = (offset.x % grid) + 'px ' + (offset.y % grid) + 'px';
     value.value = Math.round(scale * 100) + '%';
     for (const node of graph.nodes) {
       let card = mounted.get(node.key);
@@ -173,14 +242,16 @@ export function mountGraph(elements, callbacks) {
   };
   const queue = () => { if (!frame) frame = requestAnimationFrame(draw); };
   const zoom = (factor, atX = viewport.clientWidth / 2, atY = viewport.clientHeight / 2) => {
+    const before = camera();
     const target = Math.max(.22, Math.min(2.5, scale * factor));
     const ratio = target / scale;
     offset = { x: atX - (atX - offset.x) * ratio, y: atY - (atY - offset.y) * ratio };
     scale = target;
     queue();
-    callbacks.viewChanged();
+    callbacks.viewChanged(before);
   };
-  function fit() {
+  function fit(record = false) {
+    const before = camera();
     const items = graph.nodes.filter((node) => visible.has(node.key));
     if (!items.length || !viewport.clientWidth) return;
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
@@ -197,7 +268,7 @@ export function mountGraph(elements, callbacks) {
     };
     fitOnRender = false;
     queue();
-    callbacks.viewChanged();
+    callbacks.viewChanged(record ? before : null);
   }
   function readable(key) {
     if (viewport.clientWidth < 570 && scale < .76) {
@@ -205,9 +276,10 @@ export function mountGraph(elements, callbacks) {
       center(key);
     }
   }
-  function center(key) {
+  function center(key, minScale = 0) {
     const item = graph.byKey.get(key);
     if (!item) return;
+    scale = Math.max(scale, minScale);
     offset = {
       x: viewport.clientWidth / 2 - (item.x + WIDTH / 2) * scale,
       y: viewport.clientHeight / 2 - (item.y + HEIGHT / 2) * scale
@@ -224,6 +296,7 @@ export function mountGraph(elements, callbacks) {
   viewport.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 && event.button !== 1) return;
     if (drag || !event.isPrimary || event.target.closest('.map-controls, .map-legend')) return;
+    clearPreview();
     event.preventDefault();
     window.getSelection()?.removeAllRanges();
     const card = event.target.closest('[data-key]');
@@ -241,8 +314,10 @@ export function mountGraph(elements, callbacks) {
     drag.moved = true;
     viewport.classList.add('dragging');
     if (drag.node) {
-      drag.node.x = drag.original.x + dx / scale;
-      drag.node.y = drag.original.y + dy / scale;
+      const x = drag.original.x + dx / scale;
+      const y = drag.original.y + dy / scale;
+      drag.node.x = settings.snap ? Math.round(x / 20) * 20 : x;
+      drag.node.y = settings.snap ? Math.round(y / 20) * 20 : y;
     } else {
       offset = { x: drag.original.x + dx, y: drag.original.y + dy };
     }
@@ -260,7 +335,7 @@ export function mountGraph(elements, callbacks) {
       if (complete) callbacks.move(node);
       else Object.assign(node, original);
     } else if (moved) {
-      if (complete) callbacks.viewChanged();
+      if (complete) callbacks.viewChanged({ ...original, scale });
       else offset = original;
     } else if (complete && key) {
       callbacks.pick(key);
@@ -276,15 +351,17 @@ export function mountGraph(elements, callbacks) {
   viewport.addEventListener('wheel', (event) => {
     if (event.target.closest('.map-controls')) return;
     event.preventDefault();
+    clearPreview();
     const factor = event.deltaMode === 1 ? 14 : event.deltaMode === 2 ? viewport.clientHeight : 1;
     if (event.ctrlKey || event.metaKey) {
       const rect = viewport.getBoundingClientRect();
       zoom(Math.exp(-event.deltaY * factor * .0015), event.clientX - rect.left, event.clientY - rect.top);
     } else {
+      const before = camera();
       offset.x -= (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * factor;
       offset.y -= (event.shiftKey ? 0 : event.deltaY) * factor;
       queue();
-      callbacks.viewChanged();
+      callbacks.viewChanged(before);
     }
   }, { passive: false });
   viewport.addEventListener('keydown', (event) => {
@@ -293,23 +370,30 @@ export function mountGraph(elements, callbacks) {
       window.getSelection()?.removeAllRanges();
       return;
     }
-    if (event.key === '+' || event.key === '=') zoom(1.15);
-    else if (event.key === '-') zoom(1 / 1.15);
-    else if (event.key === '0') fit();
-    else if (event.key === 'f' && selected) center(selected);
-    else if (event.key === 'ArrowRight') offset.x -= 45;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const before = camera();
+    if (event.key === '+' || event.key === '=') { event.preventDefault(); zoom(1.15); return; }
+    if (event.key === '-') { event.preventDefault(); zoom(1 / 1.15); return; }
+    if (event.key === '0') { event.preventDefault(); fit(true); return; }
+    if (event.key === 'f' && selected) { event.preventDefault(); callbacks.locate(); return; }
+    if (event.key === 'ArrowRight') offset.x -= 45;
     else if (event.key === 'ArrowLeft') offset.x += 45;
     else if (event.key === 'ArrowDown') offset.y -= 45;
     else if (event.key === 'ArrowUp') offset.y += 45;
     else return;
     event.preventDefault();
     queue();
-    callbacks.viewChanged();
+    callbacks.viewChanged(before);
   });
   new ResizeObserver(() => { if (fitOnRender) fit(); queue(); }).observe(viewport);
   return {
     fit, center, readable, zoom,
-    getCamera() { return { ...offset, scale }; },
+    getCamera: camera,
+    setSettings(value) {
+      settings = mapSettings(value);
+      for (const kind of Object.keys(settings.colors)) viewport.style.setProperty('--map-' + kind, color(kind));
+      queue();
+    },
     isDragging() { return drag !== null; },
     restoreCamera(camera) {
       scale = camera.scale;
@@ -320,6 +404,7 @@ export function mountGraph(elements, callbacks) {
     select(key) { selected = key; queue(); },
     update(tree, keys) {
       if (tree !== graph) {
+        clearPreview();
         stage.replaceChildren();
         mounted = new Map();
       }

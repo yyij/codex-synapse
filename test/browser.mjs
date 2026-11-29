@@ -97,14 +97,44 @@ try {
   await command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: grip.x + 54, y: grip.y + 24 });
   const drag = await wait('fetch("/api/workspace").then(r=>r.json()).then(v=>v.layout["demo-main:s2"] || null)');
   assert.ok(drag.x > 264 && drag.y > 0);
+  const shortcut = async (key, modifiers) => {
+    const windowsVirtualKeyCode = key.toUpperCase().charCodeAt(0);
+    const args = { key, code: 'Key' + key.toUpperCase(), windowsVirtualKeyCode, modifiers };
+    await command('Input.dispatchKeyEvent', { type: 'keyDown', ...args });
+    await command('Input.dispatchKeyEvent', { type: 'keyUp', ...args });
+  };
+  await shortcut('z', 2);
+  await wait('fetch("/api/workspace").then(r=>r.json()).then(v=>v.layout["demo-main:s2"] == null)');
+  await shortcut('y', 2);
+  await wait('fetch("/api/workspace").then(r=>r.json()).then(v=>v.layout["demo-main:s2"]?.x === ' + drag.x + ')');
   const beforeZoom = await evaluate('document.querySelector("#zoom-value").value');
   await click('#zoom-in');
   await wait('document.querySelector("#zoom-value").value !== ' + JSON.stringify(beforeZoom));
   await click('#center-graph');
   await click('#workspace-settings');
   await input('#dialog textarea', '验证已确认的接口\n列出下一步');
+  await click('#dialog [name=snap]');
+  await input('#dialog [name=root]', '#cc3300');
   await click('#dialog [type="submit"]');
   await wait('!document.querySelector("#dialog").open');
+  assert.equal(await evaluate('document.querySelector("#viewport").style.getPropertyValue("--map-root")'), '#cc3300');
+  await click('#workspace-settings');
+  await click('#dialog [name=differentiate]');
+  await click('#dialog [type="submit"]');
+  await wait('document.querySelector("#viewport").style.getPropertyValue("--map-root") === "#758199"');
+  await wait('!document.querySelector("#dialog").open');
+  const snappedGrip = await evaluate('(() => { const r = document.querySelector("[data-key=\'demo-main:s2\'] .card-grip").getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()');
+  assert.equal(await evaluate('document.elementFromPoint(' + snappedGrip.x + ',' + snappedGrip.y + ')?.className'), 'card-grip');
+  assert.equal(await evaluate('fetch("/api/workspace").then(r=>r.json()).then(v=>v.mapSettings.snap)'), true);
+  await command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...snappedGrip });
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: snappedGrip.x + 32, y: snappedGrip.y + 28 });
+  await command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: snappedGrip.x + 32, y: snappedGrip.y + 28 });
+  const snapped = await wait('fetch("/api/workspace").then(r=>r.json()).then(v=>{ const p=v.layout["demo-main:s2"]; return p?.x % 20 === 0 && p?.y % 20 === 0 && p; })');
+  assert.notEqual(snapped.x, drag.x);
+  await input('#search', '完全不匹配的文字');
+  await wait('!document.querySelector("#graph-empty").hidden');
+  await click('#locate-selection');
+  await wait('document.querySelector(".map-card.selected")?.dataset.key === "demo-main:s2" && !document.querySelector("#search").value');
   await click('[data-action="fork"]');
   await click('#dialog [type="submit"]');
   await wait('document.querySelector(".thread-row.active").innerText.includes("分支") && !document.querySelector("#dialog").open');
@@ -171,6 +201,8 @@ try {
   await wait('fetch("/api/workspace").then(r=>r.json()).then(v=>v.preferences.scope === "focus")');
   await command('Page.reload');
   await wait('document.querySelector("#focus-scope")?.getAttribute("aria-pressed") === "true" && !!document.querySelector(".map-card")');
+  assert.equal(await evaluate('document.querySelector("#viewport").style.getPropertyValue("--map-side")'), '#758199');
+  assert.equal(await evaluate('fetch("/api/workspace").then(r=>r.json()).then(v=>v.mapSettings.snap)'), true);
   await click('#all-scope');
   await click('#center-graph');
   await command('Emulation.setDeviceMetricsOverride', { width: 440, height: 900, deviceScaleFactor: 1, mobile: true });
@@ -185,7 +217,7 @@ try {
   largeDirectory = '.runtime/qa/large-' + randomUUID();
   await mkdir(resolve(root, largeDirectory));
   const dense = {
-    id: 'large-map', name: '长历史验证', source: 'demo', updated: Date.now(), cwd: root,
+    id: 'large-map', name: '用来验证悬停后可以滚动并预览的超长会话标题'.repeat(3), source: 'demo', updated: Date.now(), cwd: root,
     turns: Array.from({ length: 825 }, (_, index) => ({
       id: 'large-' + index, prompt: '压力测试 ' + index, answer: ('长历史压力测试和工具输出 ' + index + '\n').repeat(index === 817 ? 500 : 13),
       tools: [], status: 'completed', time: Date.now()
@@ -203,6 +235,22 @@ try {
   await wait('!!document.querySelector("[data-key=\'large-map:large-817\']")');
   await click('[data-key="large-map:large-817"]');
   await wait('document.querySelector("#response-text")?.textContent.length > 5000');
+  await click('#locate-selection');
+  const hoverLabel = async (className) => {
+    const geometry = await evaluate(`(() => {
+      const r = document.querySelector('[data-key="large-map:large-817"] .${className}').getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    })()`);
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...geometry });
+    const surface = await evaluate('document.elementFromPoint(' + geometry.x + ',' + geometry.y + ')?.className');
+    assert.match(surface, new RegExp(className));
+    await wait('document.querySelector(".' + className + '.preview-scroll") && !document.querySelector("#card-preview").hidden');
+  };
+  await hoverLabel('card-thread');
+  assert.ok((await evaluate('document.querySelector("#card-preview p").textContent')).length > 45);
+  await hoverLabel('card-excerpt');
+  await wait('document.querySelector("#card-preview p").textContent.length > 126');
+  await screenshot('issues-09-preview');
   console.log('825 轮地图首次卡片可见 ' + firstPaint + 'ms。搜索、定位和完整回复读取通过。');
   assert.deepEqual(browserErrors, []);
   console.log('Chromium 验证通过。截图：' + output);

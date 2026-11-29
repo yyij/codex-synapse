@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { copyFile, mkdtemp, open, realpath, rmdir, stat, unlink } from 'node:fs/promises';
+import { copyFile, mkdtemp, open, readFile, realpath, rmdir, stat, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { projectDirectory } from './store.mjs';
 import { isolatedProvider, normalizeTurn } from './codex.mjs';
 import { preview } from './projection.mjs';
+import { displayTurns } from './chat-content.mjs';
 
 const desktopId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const toolTypes = "('commandExecution','fileChange','mcpToolCall','dynamicToolCall','webSearch')";
@@ -115,10 +116,28 @@ export function desktopPathKey(path) {
     .replace(/^\/\/\?\//, '').replace(/\/+$/, '').toLowerCase();
 }
 
-function readDesktopIndex(db, workspace, includeProjects) {
+function publicSession(row) {
+  if (!desktopId.test(row.id) || !row.cwd || !isAbsolute(row.cwd)) return false;
+  if (/^(guardian(?:_review)?|sub_?agent|internal)(?:_|$)/i.test(row.thread_source ?? '')) return false;
+  return !/^\{\s*"(?:sub_?agent|internal)"\s*:/i.test(row.source ?? '');
+}
+
+async function desktopAssignments(file, home) {
+  const state = await readFile(file, 'utf8').then(JSON.parse).catch(() => null);
+  const aliases = Object.entries(state?.['app-server-project-id-by-legacy-project-id-by-host'] ?? {})
+    .find(([host]) => host.startsWith('local:') && desktopPathKey(host.slice(6)) === desktopPathKey(home))?.[1] ?? {};
+  const hosts = state?.['thread-project-membership-host-ids'] ?? {};
+  return new Map(Object.entries(state?.['thread-project-assignments'] ?? {})
+    .filter(([id, value]) => value?.projectKind === 'local' && (!hosts[id] || hosts[id] === 'local'))
+    .map(([id, value]) => [id, aliases[value.projectId] ?? value.projectId]));
+}
+
+function readDesktopIndex(db, workspace, includeProjects, requestedProject, assignments) {
   const columns = db.prepare('PRAGMA table_info(threads)').all();
   const names = new Set(columns.map(({ name }) => name));
-  const fields = 'id, cwd, archived, name, title, first_user_message, updated_at, updated_at_ms, rollout_path';
+  const extras = ['project_id', 'source', 'thread_source', 'attached_thread_parent_id']
+    .map((name) => names.has(name) ? name : 'NULL AS ' + name).join(', ');
+  const fields = 'id, cwd, archived, name, title, first_user_message, updated_at, updated_at_ms, rollout_path, ' + extras;
   const order = ' ORDER BY updated_at_ms DESC, updated_at DESC';
   const scope = desktopPathKey(workspace);
   if (!includeProjects) {
@@ -127,11 +146,10 @@ function readDesktopIndex(db, workspace, includeProjects) {
       ? "rtrim(replace(cwd, char(92), '/'), '/') COLLATE NOCASE IN (?, ?)" : 'cwd = ?';
     const sessions = db.prepare('SELECT ' + fields + ' FROM threads WHERE ' + where + order)
       .all(...(process.platform === 'win32' ? [scope, prefix] : [workspace]));
-    return { sessions, projects: [], projectId: null };
+    return { sessions: sessions.filter(publicSession), projects: [], projectId: null };
   }
 
-  const sessions = db.prepare('SELECT ' + fields + (names.has('project_id') ? ', project_id' : ', NULL AS project_id') +
-    ' FROM threads' + order).all();
+  const sessions = db.prepare('SELECT ' + fields + ' FROM threads' + order).all().filter(publicSession);
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(({ name }) => name));
   const projects = [];
   if (tables.has('projects') && tables.has('project_roots')) {
@@ -151,23 +169,43 @@ function readDesktopIndex(db, workspace, includeProjects) {
   const byId = new Map(projects.map((project) => [project.id, project]));
   const byPath = new Map();
   for (const project of projects) {
-    for (const path of project.roots) byPath.set(desktopPathKey(path), project);
+    for (const key of new Set(project.roots.map(desktopPathKey))) {
+      if (!byPath.has(key)) byPath.set(key, []);
+      byPath.get(key).push(project);
+    }
   }
+  const fallback = new Map();
   const group = (path) => {
     const key = desktopPathKey(path);
-    if (!byPath.has(key)) {
+    if (!fallback.has(key)) {
       const project = { id: null, name: basename(path) || path, roots: [path], threads: [] };
-      byPath.set(key, project);
+      fallback.set(key, project);
       projects.push(project);
     }
-    return byPath.get(key);
+    return fallback.get(key);
   };
-  const current = group(workspace);
+  const candidates = byPath.get(scope) ?? [];
+  const requested = byId.get(requestedProject);
+  const current = candidates.includes(requested) ? requested :
+    candidates.find((project) => desktopPathKey(project.roots[0]) === scope) ?? candidates[0] ?? group(workspace);
+  const sessionsById = new Map(sessions.map((session) => [session.id, session]));
+  function owner(row, trail = new Set()) {
+    if (!row || trail.has(row.id)) return undefined;
+    const assigned = row.project_id || assignments.get(row.id);
+    if (assigned) return byId.get(assigned);
+    trail.add(row.id);
+    const parent = owner(sessionsById.get(row.attached_thread_parent_id), trail);
+    if (parent) return parent;
+    const matches = byPath.get(desktopPathKey(row.cwd));
+    return matches?.length === 1 ? matches[0] : undefined;
+  }
   const visible = [];
   for (const row of sessions) {
-    if (!desktopId.test(row.id) || !row.cwd || !isAbsolute(row.cwd)) continue;
-    const project = byId.get(row.project_id) ?? byPath.get(desktopPathKey(row.cwd));
-    if (project === current || (!project && desktopPathKey(row.cwd) === scope)) visible.push(row);
+    const key = desktopPathKey(row.cwd);
+    const owners = byPath.get(key) ?? [];
+    const assigned = row.project_id || assignments.get(row.id);
+    const project = owner(row);
+    if (project === current || (!assigned && !owners.length && !current.id && key === scope)) visible.push(row);
     if (row.archived) continue;
     const catalogProject = project ?? (hasRegisteredProjects ? null : group(row.cwd));
     catalogProject?.threads.push({
@@ -185,6 +223,7 @@ export async function desktopProvider(root, store, options = {}) {
   const writer = options.nativeWriter;
   const stateFile = join(home, 'state_5.sqlite');
   const historyFile = join(home, 'thread_history_1.sqlite');
+  const metadataFile = join(home, '.codex-global-state.json');
   let index;
   let loading;
   let importing = Promise.resolve();
@@ -201,29 +240,33 @@ export async function desktopProvider(root, store, options = {}) {
   };
   async function update() {
     const signature = (await Promise.all([
-      fingerprint(stateFile), fingerprint(stateFile + '-wal'), fingerprint(historyFile), fingerprint(historyFile + '-wal')
+      fingerprint(stateFile), fingerprint(stateFile + '-wal'), fingerprint(historyFile), fingerprint(historyFile + '-wal'), fingerprint(metadataFile)
     ])).join('|');
     if (index && signature === seen) return index;
-    const state = await withDesktopSnapshot(stateFile, scratch, (db) => readDesktopIndex(db, workspace, options.nativeDesktop));
+    const assignments = options.nativeDesktop ? await desktopAssignments(metadataFile, home) : new Map();
+    const state = await withDesktopSnapshot(stateFile, scratch, (db) =>
+      readDesktopIndex(db, workspace, options.nativeDesktop, options.projectId, assignments));
     const { sessions } = state;
     const valid = sessions.filter((entry) => desktopId.test(entry.id));
     let turns = new Map();
     if (valid.length && await fingerprint(historyFile)) {
       turns = await withDesktopSnapshot(historyFile, scratch, (db) => {
         historySchema(db);
-        const select = db.prepare(`SELECT t.turn_id, t.status, t.started_at, t.rollout_end_byte_offset,
+        const select = db.prepare(`SELECT t.turn_id, t.status, t.started_at, t.rollout_end_byte_offset, t.first_user_item_id,
           (SELECT item_json FROM thread_items WHERE thread_id=t.thread_id AND item_id=t.first_user_item_id AND length(item_json)<65536 LIMIT 1) AS question,
           (SELECT item_json FROM thread_items WHERE thread_id=t.thread_id AND item_id=t.final_agent_item_id AND length(item_json)<65536 LIMIT 1) AS answer,
           (SELECT count(*) FROM thread_items WHERE thread_id=t.thread_id AND turn_id=t.turn_id AND item_type IN ${toolTypes}) AS tools,
+          (SELECT count(*) FROM thread_items WHERE thread_id=t.thread_id AND turn_id=t.turn_id AND item_type='userMessage') AS users,
           EXISTS(SELECT 1 FROM thread_items WHERE thread_id=t.thread_id AND turn_id=t.turn_id AND item_type='contextCompaction') AS compacted
           FROM thread_turns t WHERE t.thread_id = ? ORDER BY t.rollout_ordinal`);
         return new Map(valid.map(({ id }) => [id, select.all(id).map((row) => {
           const turn = normalizeTurn({
             id: row.turn_id, status: row.status, startedAt: row.started_at,
             items: jsonItems([{ item_json: row.question }, { item_json: row.answer }])
-          }, true);
+          }, true, workspace);
           return {
             ...turn, origin: id, tools: Array(Math.min(row.tools, 1000)).fill(null), compacted: Boolean(row.compacted),
+            hasUser: Boolean(row.first_user_item_id || row.users), supplements: Math.max(0, row.users - 1),
             cutoff: row.rollout_end_byte_offset, canFork: Number.isSafeInteger(row.rollout_end_byte_offset) && row.rollout_end_byte_offset > 0
           };
         })]));
@@ -238,7 +281,9 @@ export async function desktopProvider(root, store, options = {}) {
         id: session.id, source: 'desktop', cwd: session.cwd, archived: Boolean(session.archived),
         name: session.name || session.title || preview(session.first_user_message, 40) || '未命名会话',
         updated: session.updated_at_ms ?? session.updated_at * 1000,
-        parent: eligible ? rollout.parent : null, base: eligible ? rollout.base : null, turns: history,
+        parent: (eligible ? rollout.parent : null) ?? session.attached_thread_parent_id,
+        kind: session.attached_thread_parent_id || /^side(?:_?chat)?$/i.test(session.thread_source ?? '') ? 'side' : null,
+        base: eligible ? rollout.base : null, turns: history,
         snapshot: eligible ? rollout.path : null, canFork: eligible, canSend: Boolean(writer), canArchive: Boolean(writer),
         status: history.at(-1)?.status === 'inProgress' ? 'active' : 'idle',
         desktopUrl: 'codex://threads/' + session.id
@@ -273,6 +318,7 @@ export async function desktopProvider(root, store, options = {}) {
       assembled.add(thread.id);
     }
     for (const thread of result) assemble(thread);
+    for (const thread of result) thread.turns = displayTurns(thread.turns);
     seen = signature;
     index = result;
     projects = state.projects;
@@ -307,17 +353,19 @@ export async function desktopProvider(root, store, options = {}) {
     },
     list: lists,
     async catalog() { await desktopList(); return projects; },
+    async projectIdentity() { await desktopList(); return projectId ?? null; },
     close: async () => { if (enginePromise) await (await enginePromise.catch(() => null))?.close(); },
     async detail(threadId, turnId) {
       if (isFork(threadId) || store.read().manager?.threadId === threadId) return (await engine()).detail(threadId, turnId);
       const thread = (await desktopList()).find((entry) => entry.id === threadId);
-      const turn = thread?.turns.find((entry) => entry.id === turnId);
+      const turn = thread?.turns.find((entry) => entry.id === turnId || entry.nativeIds?.includes(turnId));
       if (!turn) return undefined;
       return withDesktopSnapshot(historyFile, scratch, (db) => {
         const origin = turn.origin ?? threadId;
+        const ids = JSON.stringify(turn.nativeIds ?? [turnId]);
         const messages = db.prepare(`WITH first_messages AS (
           SELECT item_id, item_json, rollout_ordinal FROM thread_items
-          WHERE thread_id = ? AND turn_id = ? AND length(item_json) < 524288
+          WHERE thread_id = ? AND turn_id IN (SELECT value FROM json_each(?)) AND length(item_json) < 524288
             AND (item_type = 'userMessage' OR (item_type = 'agentMessage'
               AND CASE WHEN json_valid(item_json) THEN json_extract(item_json, '$.phase') IS NOT 'commentary' END))
           ORDER BY rollout_ordinal LIMIT 51
@@ -325,15 +373,15 @@ export async function desktopProvider(root, store, options = {}) {
           SELECT i.item_id, i.item_json, i.rollout_ordinal FROM thread_turns t
           JOIN thread_items i ON i.thread_id = t.thread_id AND i.turn_id = t.turn_id
             AND i.item_id IN (t.first_user_item_id, t.final_agent_item_id)
-          WHERE t.thread_id = ? AND t.turn_id = ? AND length(i.item_json) < 524288
+          WHERE t.thread_id = ? AND t.turn_id IN (SELECT value FROM json_each(?)) AND length(i.item_json) < 524288
         )
-        SELECT * FROM first_messages UNION SELECT * FROM endpoints ORDER BY rollout_ordinal`).all(origin, turnId, origin, turnId);
+        SELECT * FROM first_messages UNION SELECT * FROM endpoints ORDER BY rollout_ordinal`).all(origin, ids, origin, ids);
         const tools = db.prepare(`SELECT item_json FROM thread_items
-          WHERE thread_id = ? AND turn_id = ? AND item_type IN ${toolTypes}
-            AND length(item_json) < 524288 ORDER BY rollout_ordinal LIMIT 51`).all(origin, turnId);
+          WHERE thread_id = ? AND turn_id IN (SELECT value FROM json_each(?)) AND item_type IN ${toolTypes}
+            AND length(item_json) < 524288 ORDER BY rollout_ordinal LIMIT 51`).all(origin, ids);
         const items = jsonItems([...messages, ...tools.slice(0, 50)]);
         return {
-          ...normalizeTurn({ id: turnId, status: turn.status, startedAt: turn.time / 1000, items }),
+          ...normalizeTurn({ id: turnId, status: turn.status, startedAt: turn.time / 1000, items }, false, thread.cwd),
           compacted: turn.compacted, more: tools.length > 50 || messages.length > 50
         };
       });
@@ -342,11 +390,12 @@ export async function desktopProvider(root, store, options = {}) {
       if (isFork(threadId)) return (await engine()).fork(threadId, turnId);
       const desktop = await desktopList();
       const thread = desktop.find((entry) => entry.id === threadId);
-      const turn = thread?.turns.find((entry) => entry.id === turnId);
+      const turn = thread?.turns.find((entry) => entry.id === turnId || entry.nativeIds?.includes(turnId));
       if (!thread?.snapshot || !thread.canFork || turn?.origin !== threadId || turn.status !== 'completed' || !turn.canFork) {
         throw new Error('此桌面轮次缺少已完成的本地会话文件，可在 Codex 中打开原会话');
       }
-      if (writer) return writer.fork(thread.cwd, threadId, turnId);
+      const lastNativeTurn = turn.nativeIds?.at(-1) ?? turnId;
+      if (writer) return writer.fork(thread.cwd, threadId, lastNativeTurn);
       const operation = importing.then(async () => {
         const scratchCopy = await mkdtemp(join(scratch, 'fork-'));
         const copied = [];
@@ -372,7 +421,7 @@ export async function desktopProvider(root, store, options = {}) {
             await connection.retainSource(await copyPrefix(parent, base.cutoff));
             base = parent.base;
           }
-          return await connection.importFork(threadId, turnId, await copyPrefix(thread, turn.cutoff));
+          return await connection.importFork(threadId, lastNativeTurn, await copyPrefix(thread, turn.cutoff));
         } finally {
           for (const copy of copied) await unlink(copy).catch((error) => { if (error.code !== 'ENOENT') throw error; });
           await rmdir(scratchCopy);

@@ -78,8 +78,9 @@
             <button id="focus-scope" aria-pressed="false">聚焦会话</button>
           </div>
           <button id="reflow" class="icon-button" title="自动整理卡片" aria-label="自动整理卡片">⌗</button>
+          <button id="locate-selection" class="icon-button" title="定位当前轮次 (F)" aria-label="定位当前轮次" disabled>⊙</button>
           <button id="toggle-details" class="icon-button" title="显示或隐藏轮次详情" aria-label="显示或隐藏轮次详情">▤</button>
-          <button id="workspace-settings" class="icon-button" title="快捷追问设置" aria-label="快捷追问设置">⚙</button>
+          <button id="workspace-settings" class="icon-button" title="地图设置" aria-label="地图设置">⚙</button>
         </div>
       </div>
       <div id="viewport" class="viewport" tabindex="0" aria-label="会话地图，使用方向键平移，正负键缩放">
@@ -91,8 +92,9 @@
           <p id="graph-empty-message"></p>
         </div>
         <div class="map-legend">
-          <span><i class="dot indigo"></i> 独立会话</span>
-          <span><i class="dot teal"></i> 分支</span>
+          <span><i class="dot legend-root"></i> 独立会话</span>
+          <span><i class="dot legend-branch"></i> 分支</span>
+          <span><i class="dot legend-side"></i> 临时</span>
         </div>
         <div class="map-controls" aria-label="缩放控制">
           <button id="center-graph" title="适配所有卡片" aria-label="适配所有卡片">⌖</button>
@@ -108,6 +110,7 @@
   </main>
   <main id="overview-page" class="overview" hidden></main>
   <dialog id="dialog" class="modal"><div id="dialog-content"></div></dialog>
+  <div id="card-preview" class="card-preview" role="tooltip" hidden><strong></strong><p></p></div>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

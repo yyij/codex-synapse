@@ -90,7 +90,11 @@ async function boot() {
   let window;
   let quitting = false;
   let pending = Promise.resolve();
-  let lastDesktop = { workspace: options.workspace ?? saved.workspace ?? root };
+  let lastDesktop = {
+    workspace: options.workspace ?? saved.workspace ?? root,
+    projectId: options.workspace ? null : saved.projectId,
+    projectScopedData: !options.workspace && saved.projectScopedData
+  };
   let recentWorkspaces = Array.isArray(saved.recentWorkspaces)
     ? saved.recentWorkspaces.filter((path) => typeof path === 'string' && existsSync(path)).slice(0, 5) : [];
   let panes = { projects: saved.panes?.projects === true, sessions: saved.panes?.sessions !== false };
@@ -102,7 +106,8 @@ async function boot() {
     try {
       store(preferencesFile, {
         bounds: window.getNormalBounds(), maximized: window.isMaximized(), pinned: window.isAlwaysOnTop(),
-        mode: connection?.mode ?? preferred, workspace: lastDesktop.workspace, recentWorkspaces, panes
+        mode: connection?.mode ?? preferred, workspace: lastDesktop.workspace, projectId: lastDesktop.projectId,
+        projectScopedData: lastDesktop.projectScopedData, recentWorkspaces, panes
       });
     } catch (error) { console.error('Unable to save the Synapse window:', error.message); }
   }
@@ -112,7 +117,9 @@ async function boot() {
       if (quitting) return false;
       if (!modes.has(request.mode)) throw new Error('请选择有效的会话源');
       const workspace = request.mode === 'desktop' ? realpathSync(request.workspace ?? lastDesktop.workspace) : root;
-      if (connection?.mode === request.mode && connection?.workspace === workspace) return false;
+      const projectId = request.mode === 'desktop' ? request.projectId ?? (request.workspace ? null : lastDesktop.projectId) : null;
+      const projectScopedData = Boolean(projectId && (request.projectScopedData ?? lastDesktop.projectScopedData));
+      if (connection?.mode === request.mode && connection?.workspace === workspace && connection?.projectId === projectId) return false;
       const original = connection;
       const { start } = await import('../server/main.mjs');
       if (request.mode === 'desktop' && !nativeWriter) {
@@ -122,9 +129,9 @@ async function boot() {
       const open = await start({
         rootDirectory: root, mode: request.mode, port: 0, workspaceDirectory: workspace, nativeDesktop: true,
         desktopHome, model: process.env.SYNAPSE_MODEL, executable: process.env.SYNAPSE_CODEX,
-        nativeWriter: request.mode === 'desktop' ? nativeWriter : undefined
+        nativeWriter: request.mode === 'desktop' ? nativeWriter : undefined, projectId, projectScopedData
       });
-      connection = { ...open, mode: request.mode, workspace };
+      connection = { ...open, mode: request.mode, workspace, projectId };
       try {
         const url = new URL(open.url);
         if (request.thread) url.searchParams.set('thread', request.thread);
@@ -135,7 +142,7 @@ async function boot() {
         throw error;
       }
       if (request.mode === 'desktop') {
-        lastDesktop = { workspace };
+        lastDesktop = { workspace, projectId, projectScopedData };
         recentWorkspaces = [workspace, ...recentWorkspaces.filter((entry) => entry !== workspace)].slice(0, 5);
       }
       store(connectionFile, { url: open.url, mode: request.mode, workspace, pid: process.pid, version: app.getVersion() });
@@ -165,12 +172,12 @@ async function boot() {
   invoke('status', () => ({
     mode: connection?.mode ?? preferred, workspace: connection?.workspace ?? root,
     version: app.getVersion(), pinned: Boolean(window?.isAlwaysOnTop()), visible: Boolean(window?.isVisible()),
-    url: connection?.url ?? null, recentWorkspaces, panes
+    url: connection?.url ?? null, recentWorkspaces, panes, projectId: connection?.projectId ?? null
   }));
   invoke('choose', chooseWorkspace);
   invoke('recent', (workspace) => {
     if (!recentWorkspaces.includes(workspace)) throw new Error('无法打开这个最近工作区');
-    return setConnection({ mode: 'desktop', workspace });
+    return setConnection({ mode: 'desktop', ...(workspace === lastDesktop.workspace ? {} : { workspace }) });
   });
   invoke('mode', (mode) => setConnection({ mode }));
   invoke('panes', (state) => {
@@ -178,13 +185,25 @@ async function boot() {
     panes = { projects: state.projects, sessions: state.sessions };
     persistWindow();
   });
-  invoke('project', async (workspace, thread) => {
+  invoke('project', async (workspace, id, thread) => {
     const projects = await connection?.catalog?.();
-    const project = projects?.find((entry) => entry.roots.includes(workspace));
+    const project = projects?.find((entry) => entry.id === (id ?? null) && entry.roots.includes(workspace));
     if (!project || (thread && !project.threads.some((entry) => entry.id === thread))) {
       throw new Error('未在 Codex 的本机工作区中找到此项目或会话');
     }
-    return setConnection({ mode: 'desktop', workspace, thread });
+    const path = realpathSync(workspace);
+    const sharesRoot = projects.filter((entry) => entry.roots.some((root) => {
+      try { return relative(path, realpathSync(root)) === ''; } catch { return false; }
+    })).length > 1;
+    return setConnection({ mode: 'desktop', workspace, projectId: project.id, projectScopedData: sharesRoot, thread });
+  });
+  invoke('attachment', async (thread, turn, message, file) => {
+    if (!connection || window.webContents.getURL() === shellPage) throw new Error('当前未连接工作区');
+    const path = await connection.attachmentPath(thread, turn, message, file);
+    shell.showItemInFolder(path);
+  });
+  invoke('focus-editor', () => {
+    if (window.isVisible() && window.isFocused()) window.webContents.focus();
   });
   invoke('pin', () => {
     window.setAlwaysOnTop(!window.isAlwaysOnTop());
@@ -241,25 +260,12 @@ async function boot() {
       details.requestingUrl?.startsWith(connection.url + '/');
     callback(Boolean(trusted && ['clipboard-sanitized-write', 'clipboard-read'].includes(permission)));
   });
-  window.webContents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown' || !input.control || input.alt) return;
-    const key = input.key.toLowerCase();
-    if (key === 'o') {
-      event.preventDefault();
-      chooseWorkspace().catch((error) => dialog.showErrorBox('无法打开工作区', error.message));
-    } else if (key === 'k' || key === 'f') {
-      event.preventDefault();
-      window.webContents.send('synapse:command', 'search');
-    } else if (key === 'r') {
-      event.preventDefault();
-      window.webContents.send('synapse:command', 'refresh');
-    }
-  });
   window.on('ready-to-show', () => {
     if (saved.maximized) window.maximize();
     if (saved.pinned) window.setAlwaysOnTop(true);
     window.show();
   });
+  window.on('focus', () => window.webContents.focus());
   const saveSoon = () => { clearTimeout(boundsTimer); boundsTimer = setTimeout(persistWindow, 180); };
   for (const event of ['resize', 'move', 'maximize', 'unmaximize']) window.on(event, saveSoon);
   window.on('close', () => { clearTimeout(boundsTimer); persistWindow(); });
@@ -279,7 +285,8 @@ async function boot() {
   await window.loadFile(join(assets, 'opening.html'));
   const mode = pendingRequest?.mode ?? options.mode ?? (options.workspace ? 'desktop' : preferred);
   try {
-    await setConnection({ mode, workspace: pendingRequest?.workspace ?? options.workspace });
+    const workspace = pendingRequest?.workspace ?? options.workspace;
+    await setConnection({ mode, ...(workspace ? { workspace } : {}) });
   } catch (error) {
     window.webContents.send('synapse:command', { error: error.message });
   }

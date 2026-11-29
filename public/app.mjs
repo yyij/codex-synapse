@@ -1,4 +1,5 @@
 import { buildGraph, mountGraph, nodeKey } from './graph.mjs';
+import { colorOptions, mapSettings } from './map-settings.mjs';
 
 const $ = (id) => document.getElementById(id);
 const desktopWindow = window.synapseDesktop;
@@ -8,6 +9,7 @@ document.addEventListener('selectstart', (event) => {
   if (!textRegion(event.target)) event.preventDefault();
 });
 document.addEventListener('selectionchange', () => {
+  if (document.activeElement?.matches('input, textarea, [contenteditable="true"]')) return;
   const selection = window.getSelection();
   if (selection?.rangeCount && !textRegion(selection.anchorNode)?.contains(selection.focusNode)) {
     selection.removeAllRanges();
@@ -66,26 +68,90 @@ let panes = { projects: false, sessions: true };
 const expandedProjects = new Set();
 const selectedBriefThreads = new Set();
 const folded = new Set();
+const undo = [];
+const redo = [];
+let changingLayout = false;
+let replaying = false;
 const formatDate = (time) => time ? new Intl.DateTimeFormat('zh-CN', {
   month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
 }).format(new Date(time)) : '';
 
 const graphControl = mountGraph({
-  viewport: $('viewport'), stage: $('stage'), canvas: $('edges'), value: $('zoom-value')
+  viewport: $('viewport'), stage: $('stage'), canvas: $('edges'), value: $('zoom-value'), tooltip: $('card-preview')
 }, {
   pick: (key) => selectNode(key),
-  viewChanged: () => saveView(),
-  move: async (node) => {
-    const position = { x: node.x, y: node.y };
-    workspace.layout[node.key] = position;
-    try {
-      await api('/layout', { key: node.key, ...position }, 'PATCH');
-    } catch (error) {
-      notify(error.message, true);
-      await refresh().catch(reportError);
+  locate: () => locateSelection(),
+  viewChanged: (before) => {
+    if (before) {
+      const after = graphControl.getCamera();
+      remember({ backward: () => applyCamera(before), forward: () => applyCamera(after), navigation: true }, before, after);
     }
+    saveView();
+  },
+  preview: async (node, type) => {
+    const body = detailCache?.key === node.key ? detailCache.body :
+      await api('/turn?' + new URLSearchParams({ thread: node.thread.id, turn: node.turn.id }));
+    return type === 'answer' ? body.answer : body.messages?.find((message) => message.role === 'user')?.text || body.prompt;
+  },
+  move: async (node) => {
+    const from = workspace.layout[node.key] ?? null;
+    const to = { x: node.x, y: node.y };
+    const changes = [{ key: node.key, from, to }];
+    try { await applyLayout(changes); remember(layoutAction(changes), from, to); }
+    catch (error) { reportError(error); await refresh().catch(reportError); }
   }
 });
+
+function remember(change, before, after) {
+  if (!workspace || replaying || JSON.stringify(before) === JSON.stringify(after)) return;
+  const previous = undo.at(-1);
+  const now = Date.now();
+  if (change.navigation && previous?.navigation && now - previous.time < 280) {
+    previous.forward = change.forward;
+    previous.time = now;
+  } else {
+    undo.push({ ...change, time: now });
+    if (undo.length > 80) undo.shift();
+  }
+  redo.length = 0;
+}
+
+function applyCamera(camera) {
+  graphControl.restoreCamera(camera);
+  saveView();
+}
+
+async function applyLayout(changes) {
+  if (changingLayout) throw new Error('正在保存布局，请稍候');
+  if (!changes.length) return;
+  changingLayout = true;
+  try {
+    workspace.layout = await api('/layout/changes', { changes }, 'PATCH');
+    refreshGraph();
+  } finally { changingLayout = false; }
+}
+
+function layoutAction(changes) {
+  return {
+    backward: () => applyLayout(changes.map(({ key, from, to }) => ({ key, from: to, to: from }))),
+    forward: () => applyLayout(changes)
+  };
+}
+
+async function replayMap(backward) {
+  if (replaying || changingLayout || graphControl.isDragging()) return;
+  const [from, to] = backward ? [undo, redo] : [redo, undo];
+  const step = from.at(-1);
+  if (!step) { notify(backward ? '没有可撤销的地图操作' : '没有可重做的地图操作'); return; }
+  replaying = true;
+  try {
+    await step[backward ? 'backward' : 'forward']();
+    from.pop();
+    to.push(step);
+    notify(backward ? '已撤销地图操作' : '已重做地图操作');
+  } catch (error) { reportError(error); }
+  finally { replaying = false; }
+}
 
 function saveView() {
   if (!workspace) return;
@@ -180,6 +246,7 @@ function renderGraph() {
   graphControl.update(graph, visible);
   matchingCards = [...visible];
   graphControl.select(selected);
+  $('locate-selection').disabled = !graph.byKey.has(selected);
   const current = workspace.threads.find((thread) => thread.id === selectedThread);
   $('map-title').textContent = scope === 'focus' && current ? current.name : '会话地图';
   $('map-subtitle').textContent = (branchOnly ? '仅显示分支会话' : scope === 'focus' && current ? '聚焦当前会话及其分支' : '全工作区') +
@@ -205,7 +272,7 @@ function renderGraph() {
       members.map(row).join('') + '</section>';
   }).join('');
   $('threads').innerHTML = (groups + sidebar.filter((thread) => !groupMembers.has(thread.id)).map(row).join('')) ||
-    '<p class="muted small" style="padding:10px">暂无匹配的会话</p>';
+    '<p class="muted small" style="padding:10px">' + (query ? '暂无匹配的会话' : '暂无会话') + '</p>';
   $('thread-count').textContent = activeThreads.length + ' 个会话';
   if (desktopWindow && panes.projects) renderCatalog();
 }
@@ -216,6 +283,11 @@ function sameWorkspace(a, b) {
   return Boolean(a && b && key(a) === key(b));
 }
 
+const catalogKey = (project) => project.id ?? project.roots[0];
+const currentProject = (project) => workspace.projectId
+  ? project.id === workspace.projectId
+  : project.id == null && project.roots.some((root) => sameWorkspace(root, workspace.workspacePath));
+
 function renderCatalog() {
   const list = $('codex-project-list');
   if (!workspace?.desktopProjects) {
@@ -224,8 +296,8 @@ function renderCatalog() {
   }
   list.innerHTML = workspace.desktopProjects.map((project, index) => {
     const path = project.roots[0];
-    const current = project.roots.some((root) => sameWorkspace(root, workspace.workspacePath));
-    const expanded = expandedProjects.has(path);
+    const current = currentProject(project);
+    const expanded = expandedProjects.has(catalogKey(project));
     return '<section class="catalog-entry"><div class="catalog-row' + (current ? ' current' : '') +
       '"><button class="catalog-expand" type="button" data-catalog-expand="' + index +
       '" aria-expanded="' + expanded + '" aria-controls="catalog-chats-' + index + '" aria-label="' +
@@ -313,7 +385,7 @@ function renderDetail() {
   }
   const { thread, turn } = node;
   const menu = thread.archived ? '取消归档' : '归档';
-  const headline = turn?.prompt || (turn ? '系统事件' : thread.name);
+  const headline = turn?.prompt || (turn ? '附件消息' : thread.name);
   const inherited = thread.anchor
     ? ' · 继承 ' + thread.inheritedCount + ' 轮'
     : (thread.parent ? ' · 分叉轮次未知' : '');
@@ -372,9 +444,32 @@ function fillDetail(body, node) {
       '</pre></details>').join('') + warning || '<p class="muted">此轮没有已记录的工具过程。</p>';
     return;
   }
-  $('detail-body').innerHTML =
-    '<div><h3>用户提问</h3><div class="prompt-box" data-selectable>' + escape(body.prompt || node.turn.prompt) + '</div></div>' +
-    '<div><h3>Codex 回复</h3><div id="response-text" class="response-text" data-selectable>' + escape(body.answer) + '</div></div>' +
+  const messages = body.messages?.length ? body.messages : [
+    { role: 'user', text: body.prompt || node.turn.prompt }, { role: 'assistant', text: body.answer }
+  ];
+  const lastReply = messages.findLastIndex((message) => message.role === 'assistant');
+  let inputs = 0;
+  const fileStatus = { missing: '文件不存在', inaccessible: '本机无法访问', unresolved: '记录未提供本机路径' };
+  const attachmentList = (fileList, index) => {
+    const rows = (fileList ?? []).map((file, fileIndex) => '<div class="attachment-row" title="' + escape(file.path) +
+      '"><span>' + escape(file.name) + '</span>' + (file.exists
+        ? '<button class="source-link" data-attachment="' + index + ':' + fileIndex + '">' +
+          (desktopWindow ? '定位文件' : '复制文件路径') + '</button>'
+        : '<small>' + (fileStatus[file.status] ?? '文件不存在或不可访问') + '</small>') + '</div>').join('');
+    return rows ? '<div class="attachment-list" aria-label="附件">' + rows + '</div>' : '';
+  };
+  const timeline = messages.map((message, index) => {
+    const files = attachmentList(message.files, index);
+    if (message.role === 'assistant') {
+      return '<div class="turn-message"><h3>Codex 回复</h3><div class="response-text" data-selectable' +
+        (index === lastReply ? ' id="response-text"' : '') + '>' + escape(message.text) + '</div>' + files + '</div>';
+    }
+    const label = ++inputs === 1 ? '用户提问' : '补充消息 ' + (inputs - 1);
+    return '<div class="turn-message' + (inputs > 1 ? ' turn-supplement' : '') + '"><h3>' + label + '</h3>' +
+      (message.text ? '<div class="prompt-box" data-selectable>' + escape(message.text) + '</div>' : '') + files + '</div>';
+  }).join('');
+  $('detail-body').innerHTML = timeline + (lastReply < 0
+    ? '<div><h3>Codex 回复</h3><div id="response-text" class="response-text" data-selectable></div></div>' : '') +
     warning + '<div class="field-inline">' +
     (canQuote()
       ? '<button class="source-link" data-action="quote">引用选中文字</button>' : '') +
@@ -409,6 +504,7 @@ function renderContext(node) {
 function modal(title, content, label, action) {
   const dialog = $('dialog');
   $('dialog-content').innerHTML = '<form><h2>' + escape(title) + '</h2>' + content +
+    '<p class="modal-error" role="alert" hidden></p>' +
     '<div class="modal-actions"><button class="button" type="button" id="cancel-modal">取消</button>' +
     '<button class="button primary" type="submit">' + escape(label) + '</button></div></form>';
   const form = $('dialog-content').querySelector('form');
@@ -416,12 +512,15 @@ function modal(title, content, label, action) {
   form.onsubmit = async (event) => {
     event.preventDefault();
     const submit = form.querySelector('[type="submit"]');
+    const status = form.querySelector('.modal-error');
+    status.hidden = true;
     submit.disabled = true;
     try {
       await action(new FormData(form));
       dialog.close();
     } catch (error) {
-      reportError(error);
+      status.textContent = error.message;
+      status.hidden = false;
       submit.disabled = false;
     }
   };
@@ -432,12 +531,20 @@ function modal(title, content, label, action) {
     }
   };
   dialog.showModal();
-  form.querySelector('input, textarea, select')?.focus();
+  const input = form.querySelector('[data-initial-focus]') ?? form.querySelector('input, textarea, select');
+  input?.focus({ preventScroll: true });
+  desktopWindow?.focusEditor().then(() => {
+    if (dialog.open && !form.contains(document.activeElement)) input?.focus({ preventScroll: true });
+  }).catch(reportError);
 }
 
 async function showResult(id, message, turnId) {
   for (let attempt = 0; attempt < 10; attempt++) {
-    await refresh();
+    try { await refresh(); }
+    catch (error) {
+      notify(message + '，暂时无法刷新地图。' + error.message, true);
+      return;
+    }
     if (forThread(id)) break;
     if (!workspace.capabilities.nativeWrites) break;
     await new Promise((resolve) => setTimeout(resolve, 150));
@@ -454,7 +561,7 @@ function openNew(prompt = '') {
   const native = workspace.capabilities.nativeWrites;
   const content = '<label class="field">会话名称<input name="name" maxlength="80" placeholder="例如：会话地图接口验证"></label>' +
     (workspace.capabilities.send
-      ? '<label class="field">首条消息<textarea name="prompt" maxlength="14000"' + (native ? ' required' : '') + '>' +
+      ? '<label class="field">首条消息<textarea name="prompt" maxlength="14000" data-initial-focus' + (native ? ' required' : '') + '>' +
         escape(prompt) + '</textarea></label>' +
         (native ? '<p class="muted small">会话会保存到 Codex 的当前工作区。地图发起的轮次使用只读文件权限。</p>' : '')
       : '<p>当前模式可以创建隔离会话。聊天功能需要为隔离环境配置模型。</p>');
@@ -511,6 +618,18 @@ $('inspector').addEventListener('mousedown', (event) => {
   if (event.target.closest('[data-action="quote"]')) event.preventDefault();
 });
 $('inspector').addEventListener('click', (event) => {
+  const attachment = event.target.closest('[data-attachment]')?.dataset.attachment;
+  if (attachment && detailCache?.key === selected) {
+    const node = graph.byKey.get(selected);
+    const [message, file] = attachment.split(':').map(Number);
+    const entry = detailCache.body.messages?.[message]?.files?.[file];
+    if (node?.turn && entry?.exists) {
+      (desktopWindow ? desktopWindow.showAttachment(node.thread.id, node.turn.id, message, file) :
+        navigator.clipboard.writeText(entry.path).then(() => notify('已复制文件路径')))
+        .catch((error) => { reportError(error); detailCache = undefined; renderDetail(); });
+    }
+    return;
+  }
   const tab = event.target.closest('[data-detail-tab]')?.dataset.detailTab;
   if (tab) { detailTab = tab; renderDetail(); return; }
   const action = event.target.closest('[data-action]')?.dataset.action;
@@ -529,19 +648,21 @@ $('inspector').addEventListener('click', (event) => {
   }
   if (action === 'quote') {
     const selection = window.getSelection();
-    const response = $('response-text');
-    const quote = response?.contains(selection?.anchorNode) && response.contains(selection?.focusNode)
+    const response = textRegion(selection?.anchorNode);
+    const quote = response?.matches('.response-text') && $('inspector').contains(response) && response.contains(selection?.focusNode)
       ? selection.toString().trim() : '';
     if (!quote) { notify('先在回复中选择需要引用的文字'); return; }
     openSend(node, '引用「' + thread.name + '」第 ' + turn.number + ' 轮：\n' + quote.slice(0, 4500) + '\n\n', true);
   }
   if (action === 'anchor') openSource(thread.anchor);
   if (action === 'fold') {
-    if (folded.has(node.key)) folded.delete(node.key);
-    else folded.add(node.key);
-    renderGraph();
-    renderDetail();
-    saveView();
+    recordView(() => {
+      if (folded.has(node.key)) folded.delete(node.key);
+      else folded.add(node.key);
+      renderGraph();
+      renderDetail();
+      saveView();
+    });
   }
   if (action === 'fork') {
     const fromDesktop = thread.source === 'desktop';
@@ -575,14 +696,14 @@ $('inspector').addEventListener('click', (event) => {
   }
 });
 
-function openSource(source) {
+function openSource(source, { minScale = 0, preserveTab = false } = {}) {
   if (!source) return;
   const thread = workspace.threads.find((entry) => entry.id === source.threadId);
   if (thread?.archived) {
     $('show-archived').checked = true;
     refreshGraph();
   }
-  const node = graph.findTurn(source.threadId, source.turnId);
+  const node = source.turnId ? graph.findTurn(source.threadId, source.turnId) : graph.byKey.get(source.key);
   if (!node) { notify('该来源轮次不在当前会话列表中'); return; }
   const incoming = new Map(graph.edges.map((edge) => [edge.to, edge.from]));
   const seen = new Set();
@@ -593,7 +714,36 @@ function openSource(source) {
   $('search').value = '';
   branchOnly = false;
   showView('map');
-  selectNode(node.key, { center: true });
+  selectNode(node.key, { preserveTab });
+  graphControl.center(node.key, minScale);
+}
+
+function locateSelection() {
+  const node = graph?.byKey.get(selected);
+  if (!node) return;
+  recordView(() => openSource({ threadId: node.thread.id, turnId: node.turn?.id, key: node.key },
+    { minScale: .8, preserveTab: true }));
+}
+
+function mapViewState() {
+  return { camera: graphControl.getCamera(), folded: [...folded], branchOnly, scope, search: $('search').value };
+}
+
+function applyViewState(state) {
+  $('search').value = state.search;
+  branchOnly = state.branchOnly;
+  folded.clear();
+  for (const key of state.folded) folded.add(key);
+  setScope(state.scope);
+  applyCamera(state.camera);
+  if (details) renderDetail();
+}
+
+function recordView(operation) {
+  const before = mapViewState();
+  operation();
+  const after = mapViewState();
+  remember({ backward: () => applyViewState(before), forward: () => applyViewState(after) }, before, after);
 }
 
 function showView(mode) {
@@ -839,10 +989,10 @@ async function refresh({ quiet = false } = {}) {
   const firstLoad = workspace == null;
   const previousDetail = quiet ? detailState() : null;
   workspace = response;
+  graphControl.setSettings(workspace.mapSettings);
   if (firstLoad && workspace.desktopProjects) {
-    const activeProject = workspace.desktopProjects.find((project) =>
-      project.roots.some((path) => sameWorkspace(path, workspace.workspacePath)));
-    if (activeProject) expandedProjects.add(activeProject.roots[0]);
+    const activeProject = workspace.desktopProjects.find(currentProject);
+    if (activeProject) expandedProjects.add(catalogKey(activeProject));
   }
   const badge = $('mode-badge');
   badge.textContent = { demo: '演示模式', isolated: '项目隔离模式', desktop: '桌面只读' }[workspace.mode];
@@ -851,7 +1001,8 @@ async function refresh({ quiet = false } = {}) {
   const projectLabel = $('project-label');
   if (workspace.workspacePath) {
     projectLabel.title = workspace.workspacePath;
-    projectLabel.textContent = workspace.workspacePath.split(/[\\/]/).filter(Boolean).at(-1);
+    projectLabel.textContent = workspace.desktopProjects?.find(currentProject)?.name ??
+      workspace.workspacePath.split(/[\\/]/).filter(Boolean).at(-1);
     if (desktopWindow) {
       $('desktop-workspace-path').textContent = workspace.workspacePath;
       $('desktop-workspace-name').textContent = projectLabel.textContent;
@@ -933,15 +1084,26 @@ $('new-chat').onclick = () => openNew();
 $('toggle-details').onclick = () => { if (workspace) { setDetails(!details); if (details) renderDetail(); } };
 $('workspace-settings').onclick = () => {
   if (!workspace) return;
-  modal('快捷追问设置',
+  const settings = mapSettings(workspace.mapSettings);
+  modal('地图设置',
+    '<label class="check"><input name="snap" type="checkbox"' + (settings.snap ? ' checked' : '') + '> 拖动卡片时吸附到网格</label>' +
+    '<label class="check"><input name="differentiate" type="checkbox"' + (settings.differentiate ? ' checked' : '') + '> 按会话类型和轮次状态区分颜色</label>' +
+    '<div class="map-color-list">' + Object.entries(colorOptions).map(([key, option]) =>
+      '<label><input type="color" name="' + key + '" value="' + settings.colors[key] + '"> ' + option.label + '</label>').join('') + '</div>' +
+    '<p class="muted small">Ctrl+Z 撤销 · Ctrl+Shift+Z 或 Ctrl+Y 重做 · F 定位当前轮次（画布有焦点时）</p>' +
     '<label class="field">快捷追问词 · 每行一条<textarea name="shortcuts" maxlength="650">' +
     escape(workspace.shortcuts.join('\n')) + '</textarea></label>', '保存', async (data) => {
+      workspace.mapSettings = await api('/map-settings', {
+        snap: data.has('snap'), differentiate: data.has('differentiate'),
+        colors: Object.fromEntries(Object.keys(colorOptions).map((key) => [key, data.get(key)]))
+      }, 'PATCH');
+      graphControl.setSettings(workspace.mapSettings);
       workspace.shortcuts = await api('/shortcuts', { values: String(data.get('shortcuts')).split(/\r?\n/).map((item) => item.trim()).filter(Boolean) }, 'PATCH');
-      notify('已保存快捷追问词');
+      notify('已保存地图设置');
     });
 };
-$('all-scope').onclick = () => { branchOnly = false; setScope('all'); };
-$('focus-scope').onclick = () => { branchOnly = false; setScope('focus'); };
+$('all-scope').onclick = () => recordView(() => { branchOnly = false; setScope('all'); });
+$('focus-scope').onclick = () => recordView(() => { branchOnly = false; setScope('focus'); });
 function setScope(value) {
   scope = value;
   for (const mode of ['all', 'focus']) {
@@ -952,18 +1114,33 @@ function setScope(value) {
   saveView();
 }
 $('reflow').onclick = async () => {
+  if (!workspace || changingLayout || replaying) return;
   try {
-    await api('/layout/reset', {}, 'PATCH');
-    workspace.layout = {};
-    refreshGraph();
+    const before = graphControl.getCamera();
+    const changes = Object.entries(workspace.layout).map(([key, from]) => ({ key, from, to: null }));
+    const action = layoutAction(changes);
+    await action.forward();
     graphControl.fit();
+    const after = graphControl.getCamera();
+    remember({
+      backward: async () => { await action.backward(); applyCamera(before); },
+      forward: async () => { await action.forward(); applyCamera(after); }
+    }, [before, changes], [after, []]);
     notify('已自动整理卡片');
   } catch (error) { reportError(error); }
 };
-$('center-graph').onclick = () => graphControl.fit();
+$('locate-selection').onclick = locateSelection;
+$('center-graph').onclick = () => graphControl.fit(true);
 $('zoom-in').onclick = () => graphControl.zoom(1.15);
 $('zoom-out').onclick = () => graphControl.zoom(1 / 1.15);
 document.addEventListener('keydown', (event) => {
+  if (!$('dialog').open && view === 'map' && !event.isComposing &&
+      !event.target.closest?.('input, textarea, select, [contenteditable]') &&
+      (event.ctrlKey || event.metaKey) && !event.altKey && ['z', 'y'].includes(event.key.toLowerCase())) {
+    event.preventDefault();
+    replayMap(event.key.toLowerCase() === 'z' && !event.shiftKey);
+    return;
+  }
   if (event.key === '/' && view === 'map' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName) &&
       !$('dialog').open && window.innerWidth > 560) {
     event.preventDefault();
@@ -995,18 +1172,19 @@ if (desktopWindow) {
       const project = workspace.desktopProjects[catalogExpand ?? catalogProject];
       if (!project) return;
       const path = project.roots[0];
+      const key = catalogKey(project);
       if (catalogExpand !== undefined) {
-        if (expandedProjects.has(path)) expandedProjects.delete(path);
-        else expandedProjects.add(path);
+        if (expandedProjects.has(key)) expandedProjects.delete(key);
+        else expandedProjects.add(key);
         renderCatalog();
         $('codex-project-list').querySelector('[data-catalog-expand="' + catalogExpand + '"]')?.focus();
         return;
       }
-      if (project.roots.some((root) => sameWorkspace(root, workspace.workspacePath))) {
+      if (currentProject(project)) {
         if (catalogThread) selectNode(forThread(catalogThread), { center: true });
         return;
       }
-      await desktopWindow.openProject(path, catalogThread);
+      await desktopWindow.openProject(path, project.id, catalogThread);
     } catch (error) { reportError(error); }
   };
   const pin = $('desktop-options').querySelector('[data-native-action="pin"]');
@@ -1055,7 +1233,7 @@ if (desktopWindow) {
   };
   desktopWindow.onCommand(runDesktopCommand);
   document.addEventListener('keydown', (event) => {
-    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.isComposing) return;
+    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.isComposing || $('dialog').open) return;
     const key = event.key.toLowerCase();
     if (key === 'f' || key === 'k' || key === 'r' || key === 'o') {
       event.preventDefault();
@@ -1069,7 +1247,7 @@ refresh().catch(reportError);
 function canApplyRefresh() {
   const active = document.activeElement;
   const selection = window.getSelection();
-  return !$('dialog').open && !graphControl.isDragging() &&
+  return !$('dialog').open && !graphControl.isDragging() && !changingLayout &&
     (active === $('search') || !active?.matches('input:not([type=checkbox]), textarea, select, [contenteditable=true]')) &&
     !($('decision-text')?.value && view === 'overview') &&
     (selection?.isCollapsed !== false || !$('inspector').contains(selection.anchorNode));

@@ -23,18 +23,29 @@ const runtime = join(scratch, '.runtime/windows-app');
 const fixtureThread = randomUUID();
 const otherThread = randomUUID();
 const alternateThread = randomUUID();
+const [mainProject, alternateProject, emptyProject] = Array.from({ length: 3 }, () => randomUUID());
 const alternateWorkspace = join(scratch, '第二个项目');
 await mkdir(historyHome, { recursive: true });
 await mkdir(alternateWorkspace);
 await mkdir(qa, { recursive: true });
 const stateFile = join(historyHome, 'state_5.sqlite');
 const historyFile = join(historyHome, 'thread_history_1.sqlite');
+const existingAttachment = join(scratch, '原始附件.txt');
+await writeFile(existingAttachment, '离线验收文件');
 const state = new DatabaseSync(stateFile);
-state.exec('CREATE TABLE threads (id TEXT, cwd TEXT, archived INTEGER, name TEXT, title TEXT, first_user_message TEXT, updated_at INTEGER, updated_at_ms INTEGER, rollout_path TEXT)');
-const putThread = state.prepare("INSERT INTO threads VALUES (?, ?, 0, ?, '', '', 1, ?, NULL)");
-putThread.run(fixtureThread, scratch, 'Windows 应用验收', 2000);
-putThread.run(otherThread, scratch, '并列会话', 1000);
-state.prepare("INSERT INTO threads VALUES (?, ?, 0, '第二个项目的 Codex 会话', '', '', 1, 900, NULL)").run(alternateThread, alternateWorkspace);
+state.exec(`CREATE TABLE threads (id TEXT, cwd TEXT, archived INTEGER, name TEXT, title TEXT, first_user_message TEXT,
+ updated_at INTEGER, updated_at_ms INTEGER, rollout_path TEXT, project_id TEXT);
+ CREATE TABLE projects(id TEXT,name TEXT,position INTEGER);
+ CREATE TABLE project_roots(project_id TEXT,path TEXT,position INTEGER)`);
+const addProject = state.prepare('INSERT INTO projects VALUES (?, ?, ?)');
+const addRoot = state.prepare('INSERT INTO project_roots VALUES (?, ?, 0)');
+addProject.run(mainProject, '验收项目', 1); addRoot.run(mainProject, scratch);
+addProject.run(alternateProject, '第二个项目', 2); addRoot.run(alternateProject, alternateWorkspace);
+addProject.run(emptyProject, '共享目录的空项目', 3); addRoot.run(emptyProject, scratch);
+const putThread = state.prepare("INSERT INTO threads VALUES (?, ?, 0, ?, '', '', 1, ?, NULL, ?)");
+putThread.run(fixtureThread, scratch, 'Windows 应用验收', 2000, mainProject);
+putThread.run(otherThread, scratch, '并列会话', 1000, mainProject);
+putThread.run(alternateThread, alternateWorkspace, '第二个项目的 Codex 会话', 900, alternateProject);
 state.close();
 const history = new DatabaseSync(historyFile);
 history.exec(`CREATE TABLE thread_turns(thread_id TEXT, turn_id TEXT, status TEXT, started_at INTEGER,
@@ -42,13 +53,17 @@ history.exec(`CREATE TABLE thread_turns(thread_id TEXT, turn_id TEXT, status TEX
   CREATE TABLE thread_items(thread_id TEXT, turn_id TEXT, item_id TEXT, item_type TEXT, item_json TEXT, rollout_ordinal INTEGER)`);
 history.prepare("INSERT INTO thread_turns VALUES (?, 'windows-test', 'completed', 1, 'q', 'a', 1, 10)").run(fixtureThread);
 const put = history.prepare("INSERT INTO thread_items VALUES (?, 'windows-test', ?, ?, ?, ?)");
-put.run(fixtureThread, 'q', 'userMessage', JSON.stringify({ type: 'userMessage', content: [{ type: 'text', text: '验证原生窗口读取会话' }] }), 1);
+put.run(fixtureThread, 'q', 'userMessage', JSON.stringify({ type: 'userMessage', content: [{
+  type: 'text', text: '# Files mentioned by the user:\n\n## 原始附件.txt: ' + existingAttachment + '\n## 已删除.txt: ' +
+    join(scratch, '已删除.txt') + '\n\n## My request:\n验证原生窗口读取会话'
+}] }), 1);
+put.run(fixtureThread, 'steer', 'userMessage', JSON.stringify({ type: 'userMessage', content: [{ type: 'text', text: '处理中补充的消息' }] }), 2);
 for (let index = 0; index < 55; index++) {
   put.run(fixtureThread, 'tool-' + index, 'commandExecution', JSON.stringify({
     type: 'commandExecution', command: 'fixture-command-' + index, aggregatedOutput: '夹具工具输出 ' + index
-  }), index + 2);
+  }), index + 3);
 }
-put.run(fixtureThread, 'a', 'agentMessage', JSON.stringify({ type: 'agentMessage', text: '已使用本地会话夹具，验证 Codex 保存后的读取路径。' }), 57);
+put.run(fixtureThread, 'a', 'agentMessage', JSON.stringify({ type: 'agentMessage', text: '已使用本地会话夹具，验证 Codex 保存后的读取路径。' }), 58);
 history.close();
 
 function saveMoreHistory() {
@@ -56,7 +71,7 @@ function saveMoreHistory() {
   const history = new DatabaseSync(historyFile);
   const newThread = randomUUID();
   try {
-    state.prepare("INSERT INTO threads VALUES (?, ?, 0, 'Codex 新会话', '', '', 1, 3000, NULL)").run(newThread, scratch);
+    state.prepare("INSERT INTO threads VALUES (?, ?, 0, 'Codex 新会话', '', '', 1, 3000, NULL, ?)").run(newThread, scratch, mainProject);
     state.prepare('UPDATE threads SET updated_at_ms = 4000 WHERE id = ?').run(otherThread);
     history.prepare("INSERT INTO thread_turns VALUES (?, 'windows-next', 'completed', 2, 'q2', 'a2', 2, 20)").run(fixtureThread);
     const put = history.prepare("INSERT INTO thread_items VALUES (?, 'windows-next', ?, ?, ?, ?)");
@@ -167,6 +182,39 @@ try {
   await click('#desktop-switch');
   await wait('!!document.querySelector("#response-text")?.firstChild');
   await verifyCanvasInteraction({ command, evaluate, wait });
+  const newButton = await evaluate('(() => { const r = document.querySelector("#new-chat").getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()');
+  await command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...newButton });
+  await command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, ...newButton });
+  await wait('document.activeElement?.name === "prompt" && document.querySelector("#dialog").open');
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', text: 'a', unmodifiedText: 'a', windowsVirtualKeyCode: 65 });
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 });
+  await command('Input.insertText', { text: '用中文创建会话' });
+  await wait('document.querySelector("#dialog textarea").value === "a用中文创建会话"');
+  await capture('windows-issue-05-editor');
+  await click('#dialog [type=submit]');
+  await wait('document.querySelector(".detail-head h2")?.textContent === "a用中文创建会话"');
+  await click('#workspace-settings');
+  await click('#dialog [name=snap]');
+  await evaluate('document.querySelector("#dialog [name=side]").value = "#0066aa"');
+  await capture('windows-issues-04-10-settings');
+  await click('#dialog [type=submit]');
+  await wait('!document.querySelector("#dialog").open && document.querySelector("#viewport").style.getPropertyValue("--map-side") === "#0066aa"');
+  const nodeKey = await evaluate('document.querySelector(".map-card.selected")?.dataset.key');
+  const gripPoint = await evaluate('(() => { const r = document.querySelector(".map-card.selected .card-grip").getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()');
+  await command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...gripPoint });
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: gripPoint.x + 46, y: gripPoint.y + 33 });
+  await command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: gripPoint.x + 46, y: gripPoint.y + 33 });
+  const resultLayout = 'fetch("/api/workspace").then(r=>r.json()).then(v=>v.layout[' + JSON.stringify(nodeKey) + '])';
+  const positioned = await wait(resultLayout);
+  assert.equal(positioned.x % 20, 0);
+  assert.equal(positioned.y % 20, 0);
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: 2 });
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', windowsVirtualKeyCode: 90, modifiers: 2 });
+  await wait(resultLayout + '.then(v=>v==null)');
+  await evaluate('document.querySelector("#search").value="无法匹配的定位测试"; document.querySelector("#search").dispatchEvent(new Event("input"))');
+  await wait('!document.querySelector("#graph-empty").hidden');
+  await click('#locate-selection');
+  await wait('document.querySelector(".map-card.selected")?.dataset.key === ' + JSON.stringify(nodeKey));
 
   const duplicate = spawn(build.executable, args, { cwd: root, env: environment, stdio: 'ignore' });
   const [duplicateExit] = await Promise.race([once(duplicate, 'exit'), delay(9000, [-1], { ref: false })]);
@@ -188,7 +236,19 @@ try {
   await click('#toggle-projects');
   await wait('!document.querySelector("#codex-projects").hidden && !document.querySelector("#project-sessions").hidden');
   assert.ok(await evaluate('document.querySelector("#codex-projects").getBoundingClientRect().right <= document.querySelector("#project-sessions").getBoundingClientRect().left'));
-  assert.equal(await evaluate('document.querySelectorAll(".catalog-project").length'), 2);
+  assert.equal(await evaluate('document.querySelectorAll(".catalog-project").length'), 3);
+  await click('.catalog-project[data-catalog-project="2"]');
+  await wait('document.querySelector("#desktop-workspace-name")?.textContent === "共享目录的空项目" && document.querySelector("#threads")?.textContent.trim() === "暂无会话"');
+  assert.equal((await status()).workspace, scratch);
+  assert.equal(await evaluate('document.querySelectorAll(".map-card").length'), 0);
+  await capture('windows-issue-06-empty');
+  await click('.catalog-project[data-catalog-project="0"]');
+  await wait('document.querySelector("#desktop-workspace-name")?.textContent === "验收项目" && document.querySelector("#response-text")?.textContent.includes("保存后的读取路径")');
+  assert.equal(await evaluate('document.querySelectorAll(".attachment-row").length'), 2);
+  assert.ok(await evaluate('document.querySelector("[data-attachment]")?.innerText.includes("定位文件")'));
+  assert.match(await evaluate('document.querySelector(".attachment-list").innerText'), /文件不存在/);
+  assert.equal(await evaluate('document.querySelector(".turn-supplement .prompt-box")?.textContent'), '处理中补充的消息');
+  await capture('windows-issues-07-08');
   await capture('windows-dual-panels');
   await click('#toggle-sessions');
   await wait('!document.querySelector("#codex-projects").hidden && document.querySelector("#project-sessions").hidden');

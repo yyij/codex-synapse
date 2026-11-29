@@ -16,23 +16,24 @@ export function projectWorkspace(threads, state, provider) {
     const anchor = state.anchors[thread.id] ?? thread.anchor;
     if (!anchor) return null;
     const parent = byId.get(anchor.threadId);
-    const cutoff = parent?.turns.findIndex((turn) => turn.id === anchor.turnId) ?? -1;
-    return cutoff >= 0 ? { ...anchor, inheritedCount: cutoff + 1 } : null;
+    const cutoff = parent?.turns.findIndex((turn) => turn.id === anchor.turnId || turn.nativeIds?.includes(anchor.turnId)) ?? -1;
+    return cutoff >= 0 ? { ...anchor, turnId: parent.turns[cutoff].id, inheritedCount: cutoff + 1 } : null;
   }
   const projected = threads.map((thread) => {
     const anchor = getAnchor(thread);
     const inheritedCount = anchor?.inheritedCount ?? 0;
     return {
       id: thread.id, name: thread.name, cwd: thread.cwd, updated: thread.updated,
-      source: thread.source, archived: Boolean(thread.archived), canFork: thread.canFork ?? provider.capabilities.fork,
+      source: thread.source, kind: thread.kind ?? (thread.parent ? 'branch' : 'root'), archived: Boolean(thread.archived), canFork: thread.canFork ?? provider.capabilities.fork,
       canSend: thread.canSend ?? provider.capabilities.send, canArchive: thread.canArchive ?? provider.capabilities.archive,
       status: thread.status ?? 'idle', parent: anchor?.threadId ?? thread.parent ?? null,
       anchor, inheritedCount, totalTurns: thread.turns.length, context: thread.context ?? null,
       focus: state.focus[thread.id] ?? { enabled: false, preset: 'implementation', notes: '' },
       ...(thread.desktopUrl ? { desktopUrl: thread.desktopUrl } : {}),
       turns: thread.turns.slice(inheritedCount).map((turn, index) => ({
-        id: turn.id, number: inheritedCount + index + 1, status: turn.status, time: turn.time,
-        prompt: preview(turn.prompt, 104), excerpt: preview(turn.answer, 126),
+        id: turn.id, ...(turn.nativeIds?.length > 1 ? { nativeIds: turn.nativeIds } : {}),
+        number: inheritedCount + index + 1, status: turn.status, time: turn.time,
+        prompt: preview(turn.prompt, 104), excerpt: preview(turn.answer, 126), supplements: turn.supplements ?? 0,
         tools: turn.tools?.length ?? 0, compacted: Boolean(turn.compacted), canFork: turn.canFork !== false
       }))
     };
@@ -42,7 +43,7 @@ export function projectWorkspace(threads, state, provider) {
     mode: provider.mode,
     capabilities: provider.capabilities,
     threads: projected, layout: state.layout, preferences: state.preferences,
-    decisions: state.decisions, groups: state.groups ?? [], shortcuts: state.shortcuts ?? defaultShortcuts,
+    decisions: state.decisions, groups: state.groups ?? [], shortcuts: state.shortcuts ?? defaultShortcuts, mapSettings: state.mapSettings ?? {},
     stats: {
       threads: active.length,
       branches: active.filter((thread) => thread.parent).length,

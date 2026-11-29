@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { projectDirectory } from './store.mjs';
 import { preview } from './projection.mjs';
+import { linkedFiles, userMessage } from './chat-content.mjs';
 
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const runFile = promisify(execFile);
@@ -167,16 +168,23 @@ export async function connectCodex({
   };
 }
 
-export function normalizeTurn(turn, summary = false) {
+export function normalizeTurn(turn, summary = false, cwd) {
   const prompts = [];
   const replies = [];
+  const messages = [];
   const tools = [];
   let compacted = false;
   for (const item of turn.items ?? []) {
     if (item.type === 'userMessage') {
-      prompts.push(...(item.content ?? []).map((part) => part.type === 'text' ? part.text : '[附件]'));
+      const message = userMessage(item.content, cwd);
+      prompts.push(summary ? message.text || (message.files.length ? '附件消息' : '') :
+        [message.text, ...message.files.map(() => '[附件]')].filter(Boolean).join('\n'));
+      if (!summary) messages.push({ role: 'user', ...message, text: message.text.slice(0, 120000) });
     } else if (item.type === 'agentMessage') {
-      if (item.phase !== 'commentary') replies.push(item.text);
+      if (item.phase !== 'commentary' && item.text) {
+        replies.push(item.text);
+        if (!summary) messages.push({ role: 'assistant', text: item.text.slice(0, 120000), files: linkedFiles(item.text, cwd) });
+      }
     } else if (item.type === 'contextCompaction') {
       compacted = true;
     } else if (['commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall', 'webSearch'].includes(item.type)) {
@@ -190,9 +198,9 @@ export function normalizeTurn(turn, summary = false) {
   const answer = replies.join('\n\n');
   return {
     id: turn.id, status: turn.status, compacted, time: (turn.startedAt ?? turn.completedAt ?? 0) * 1000,
-    prompt: summary ? preview(prompt, 220) : prompt.slice(0, 120000),
+    prompt: summary ? preview(prompts[0], 220) : prompt.slice(0, 120000),
     answer: summary ? preview(answer, 300) : answer.slice(0, 120000),
-    tools
+    tools, hasUser: prompts.length > 0, supplements: Math.max(0, prompts.length - 1), ...(summary ? {} : { messages })
   };
 }
 
@@ -271,9 +279,9 @@ export async function isolatedProvider(root, store, {
       return result;
     },
     async detail(threadId, turnId) {
-      await readThread(threadId);
+      const thread = await readThread(threadId);
       const page = await rpc.request('thread/items/list', { threadId, turnId, limit: 50, sortDirection: 'asc' });
-      const body = normalizeTurn({ id: turnId, items: page.data.map((entry) => entry.item ?? entry) });
+      const body = normalizeTurn({ id: turnId, items: page.data.map((entry) => entry.item ?? entry) }, false, thread.cwd);
       if (page.nextCursor) body.more = true;
       return body;
     },
