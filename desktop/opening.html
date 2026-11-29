@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'self'">
+  <title>Codex Synapse</title>
+  <style>
+    :root { font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: #1b2540; background: #f8faff }
+    body { margin: 0; height: 100vh; display: grid; grid-template-rows: 54px 1fr }
+    header { -webkit-app-region: drag; background: #fbfcff; display: flex; align-items: center; padding: 0 24px; border-bottom: 1px solid #e4e9f4; font-weight: 700 }
+    main { place-self: center; width: min(440px, 85vw); padding: 34px; border: 1px solid #e4e9f4; background: white; border-radius: 16px; box-shadow: 0 12px 35px #262f6414; text-align: center }
+    h1 { margin-top: 16px; font-size: 22px }
+    .icon { display: block; width: 42px; height: 42px; margin: auto; }
+    p { color: #65738c; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 14px }
+    button { border-radius: 8px; padding: 8px 12px; border: 1px solid #d6deed; background: #fff; color: #5145cb; font: inherit; cursor: pointer }
+    button:hover { background: #f2f0ff }
+    .progress { background: #eeeaff; width: 100px; height: 4px; border-radius: 100px; margin: 16px auto 0; overflow: hidden }
+    .progress::after { display: block; content: ""; width: 35px; height: 4px; border-radius: 100px; background: #6756e7; animation: transfer 1.25s ease-in-out infinite alternate }
+    @keyframes transfer { to { transform: translateX(65px) } }
+    @media (prefers-reduced-motion: reduce) { .progress::after { animation: none; width: 100% } }
+  </style>
+  <script type="module" src="./opening.mjs"></script>
+</head>
+<body>
+  <header>Codex Synapse</header>
+  <main>
+    <img class="icon" src="./app-icon.png" alt="">
+    <h1 id="opening-title">正在打开会话地图</h1>
+    <p id="opening-message" role="status">正在准备本机工作区。</p>
+    <div id="opening-progress" class="progress" aria-hidden="true"></div>
+    <div id="opening-actions" hidden>
+      <button id="choose" type="button">选择工作区</button>
+      <button id="demo" type="button">打开演示</button>
+    </div>
+  </main>
+</body>
+</html>

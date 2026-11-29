@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { removeFixture } from './scratch.mjs';
+
+if (process.platform !== 'win32') throw new Error('Windows 验收须在 Windows 上运行');
+const run = promisify(execFile);
+const root = fileURLToPath(new URL('..', import.meta.url));
+const build = JSON.parse(await readFile(join(root, '.runtime/dist/latest.json'), 'utf8'));
+const scratch = resolve(root, '.runtime', 'test-' + randomUUID());
+const qa = join(root, '.runtime/qa');
+const historyHome = join(scratch, 'desktop-fixture');
+const runtime = join(scratch, '.runtime/windows-app');
+const fixtureThread = randomUUID();
+await mkdir(historyHome, { recursive: true });
+await mkdir(qa, { recursive: true });
+const state = new DatabaseSync(join(historyHome, 'state_5.sqlite'));
+state.exec('CREATE TABLE threads (id TEXT, cwd TEXT, archived INTEGER, name TEXT, title TEXT, first_user_message TEXT, updated_at INTEGER, updated_at_ms INTEGER, rollout_path TEXT)');
+state.prepare("INSERT INTO threads VALUES (?, ?, 0, 'Windows 应用验收', '', '', ?, NULL, NULL)").run(fixtureThread, scratch, Math.floor(Date.now() / 1000));
+state.close();
+const history = new DatabaseSync(join(historyHome, 'thread_history_1.sqlite'));
+history.exec(`CREATE TABLE thread_turns(thread_id TEXT, turn_id TEXT, status TEXT, started_at INTEGER,
+  first_user_item_id TEXT, final_agent_item_id TEXT, rollout_ordinal INTEGER, rollout_end_byte_offset INTEGER);
+  CREATE TABLE thread_items(thread_id TEXT, turn_id TEXT, item_id TEXT, item_type TEXT, item_json TEXT, rollout_ordinal INTEGER)`);
+history.prepare("INSERT INTO thread_turns VALUES (?, 'windows-test', 'completed', 1, 'q', 'a', 1, 10)").run(fixtureThread);
+const put = history.prepare("INSERT INTO thread_items VALUES (?, 'windows-test', ?, ?, ?, ?)");
+put.run(fixtureThread, 'q', 'userMessage', JSON.stringify({ type: 'userMessage', content: [{ type: 'text', text: '验证原生窗口读取会话' }] }), 1);
+put.run(fixtureThread, 'a', 'agentMessage', JSON.stringify({ type: 'agentMessage', text: '已使用本地会话夹具，验证与真实 Codex 对接的读取路径。' }), 2);
+history.close();
+
+const args = ['--data-root', scratch];
+const environment = {
+  ...process.env, SYNAPSE_DESKTOP_HOME: historyHome, SYNAPSE_MODEL: '', TMP: scratch, TEMP: scratch,
+  ELECTRON_ENABLE_LOGGING: '1'
+};
+delete environment.ELECTRON_RUN_AS_NODE;
+delete environment.NODE_OPTIONS;
+const child = spawn(build.executable, [...args, '--mode', 'demo', '--remote-debugging-port=0'], {
+  cwd: root, env: environment, stdio: ['ignore', 'pipe', 'pipe']
+});
+let diagnostics = '';
+let socket;
+for (const channel of [child.stderr, child.stdout]) {
+  channel.setEncoding('utf8');
+  channel.on('data', (data) => { diagnostics = (diagnostics + data).slice(-8000); });
+}
+const exited = once(child, 'exit');
+const status = () => readFile(join(runtime, 'connection.json'), 'utf8').then(JSON.parse).catch(() => null);
+
+async function until(check, label) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const value = await check();
+    if (value) return value;
+    if (child.exitCode !== null) break;
+    await delay(75);
+  }
+  throw new Error('Windows 应用未到达状态 ' + label + '\n' + diagnostics);
+}
+async function closed(url) {
+  try { await fetch(url + '/api/health', { signal: AbortSignal.timeout(400) }); return false; }
+  catch { return true; }
+}
+
+try {
+  const demo = await until(async () => {
+    const state = await status();
+    return state?.mode === 'demo' && state;
+  }, '启动演示服务');
+  const devPort = await until(() => readFile(join(runtime, 'profile', 'DevToolsActivePort'), 'utf8')
+    .then((text) => text.split(/\r?\n/)[0]).catch(() => null), '启动 CDP');
+  const targets = await fetch('http://127.0.0.1:' + devPort + '/json/list').then((response) => response.json());
+  const target = targets.find((entry) => entry.type === 'page');
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await once(socket, 'open');
+  let nextId = 0;
+  const requests = new Map();
+  const pageErrors = [];
+  socket.addEventListener('message', ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.method === 'Runtime.exceptionThrown') pageErrors.push(message.params.exceptionDetails);
+    const request = requests.get(message.id);
+    if (request) {
+      requests.delete(message.id);
+      if (message.error) request.reject(new Error(message.error.message));
+      else request.resolve(message.result);
+    }
+  });
+  const command = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++nextId;
+    requests.set(id, { resolve, reject });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression, { retry = false } = {}) => {
+    try {
+      const result = await command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+      return result.result.value;
+    } catch (error) {
+      if (retry) return undefined;
+      throw error;
+    }
+  };
+  const wait = (expression) => until(() => evaluate(expression, { retry: true }), expression);
+  const click = (selector) => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  async function capture(name) {
+    const shot = await command('Page.captureScreenshot', { format: 'png' });
+    await writeFile(join(qa, name + '.png'), Buffer.from(shot.data, 'base64'));
+  }
+  await command('Runtime.enable');
+  await wait('document.body.classList.contains("native-window") && document.querySelectorAll(".map-card").length === 7');
+  await capture('windows-demo');
+  assert.equal(await evaluate('typeof require'), 'undefined');
+  assert.equal(await evaluate('window.synapseDesktop.status().then(x => x.mode)'), 'demo');
+  await wait('window.synapseDesktop.status().then(x => x.visible)');
+  assert.equal(await evaluate('window.synapseDesktop.status().then(x => x.pinned)'), false);
+  await click('#desktop-switch');
+  await wait('document.querySelector("#desktop-options").matches(":popover-open")');
+  await capture('windows-workspace-menu');
+  await click('[data-native-action="pin"]');
+  const pinMessage = await wait('(() => { const toast = document.querySelector("#toast"); return toast?.hidden ? "" : toast.textContent; })()');
+  assert.equal(pinMessage, '窗口已置顶');
+  assert.equal(await evaluate('window.synapseDesktop.status().then(x => x.pinned)'), true);
+
+  const duplicate = spawn(build.executable, args, { cwd: root, env: environment, stdio: 'ignore' });
+  const [duplicateExit] = await Promise.race([once(duplicate, 'exit'), delay(9000, [-1], { ref: false })]);
+  if (duplicateExit === -1) duplicate.kill();
+  assert.equal(duplicateExit, 0);
+  assert.equal((await status()).pid, demo.pid);
+
+  await click('[data-native-action="desktop"]');
+  await wait('document.querySelector(".map-card")?.innerText.includes("验证原生窗口读取会话")');
+  const desktop = await status();
+  assert.equal(desktop.mode, 'desktop');
+  assert.notEqual(desktop.url, demo.url);
+  assert.ok(await closed(demo.url), '先前的独立服务应关闭');
+  assert.equal(await evaluate('document.querySelector("a[href^=\'codex://threads/\']").href'), 'codex://threads/' + fixtureThread);
+  await capture('windows-desktop');
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 2 });
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'k', code: 'KeyK', windowsVirtualKeyCode: 75, modifiers: 2 });
+  await wait('document.activeElement?.id === "search"');
+  assert.equal(await evaluate('window.synapseDesktop.status().then(x => x.pinned)'), true);
+  await click('#desktop-switch');
+  await click('[data-native-action="demo"]');
+  await wait('document.querySelector("#mode-badge")?.textContent === "演示模式"');
+  const demoAgain = await status();
+  await click('#desktop-switch');
+  await wait('!!document.querySelector("[data-native-action=recent]")');
+  await click('[data-native-action="recent"]');
+  await wait('document.querySelector(".map-card")?.innerText.includes("验证原生窗口读取会话")');
+  const finalDesktop = await status();
+  assert.notEqual(finalDesktop.url, desktop.url);
+  assert.ok(await closed(demoAgain.url));
+  assert.deepEqual(pageErrors, []);
+
+  await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    'if (-not (Get-Process -Id ' + child.pid + ').CloseMainWindow()) { exit 1 }'], { windowsHide: true });
+  const [exit] = await Promise.race([exited, delay(9000, [-1], { ref: false })]);
+  assert.equal(exit, 0, diagnostics);
+  assert.equal((await status()).stopped, true);
+  assert.ok(await closed(finalDesktop.url));
+  const saved = JSON.parse(await readFile(join(runtime, 'window.json'), 'utf8'));
+  assert.equal(saved.mode, 'desktop');
+  assert.equal(saved.pinned, true);
+  console.log('Windows 可执行文件验收通过。截图保存在 ' + qa);
+} finally {
+  socket?.close();
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill();
+    await exited.catch(() => {});
+  }
+  await removeFixture(scratch);
+}

@@ -5,6 +5,12 @@ name = "Codex Synapse"
 script = ""
 
 [[actions]]
+name = "打开 Synapse Windows 应用"
+icon = "run"
+platform = "win32"
+command = "node scripts/launch-windows.mjs"
+
+[[actions]]
 name = "打开 Synapse 会话地图"
 icon = "run"
 command = "node scripts/launcher.mjs start --mode desktop --open"

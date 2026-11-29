@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { launch, openBrowser } from './launcher.mjs';
+import { launchWindows } from './launch-windows.mjs';
 
 const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const versions = new Set(['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25']);
@@ -9,8 +10,11 @@ const tools = [
   {
     name: 'synapse_open',
     title: '打开 Synapse 会话地图',
-    description: '启动本机项目的 Synapse 并返回浏览器地址。只在用户要求打开地图时使用。',
-    inputSchema: { type: 'object', properties: { mode, openBrowser: { type: 'boolean', default: true } }, additionalProperties: false },
+    description: '启动本机项目的 Synapse。只在用户要求打开地图时使用。用户要求独立 Windows 窗口时，选用 window。',
+    inputSchema: { type: 'object', properties: {
+      mode, presentation: { type: 'string', enum: ['browser', 'window'], default: 'browser' },
+      openBrowser: { type: 'boolean', default: true }
+    }, additionalProperties: false },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
   },
   {
@@ -55,6 +59,14 @@ for await (const line of reader) {
       const target = input.mode ?? 'desktop';
       if (!mode.enum.includes(target)) throw new Error('地图模式必须是 desktop 或 demo');
       const start = selected.name === 'synapse_open';
+      if (start && input.presentation === 'window') {
+        const release = await launchWindows(['--mode', target]);
+        respond(id, { result: {
+          content: [{ type: 'text', text: '已发起打开 Synapse Windows 窗口。' }],
+          structuredContent: { version: release, mode: target, presentation: 'window', launched: true }
+        } });
+        continue;
+      }
       const value = await launch(start ? 'start' : 'status', { mode: target });
       let failedToOpen = false;
       if (start && value.running && input.openBrowser !== false) {

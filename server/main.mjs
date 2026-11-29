@@ -58,7 +58,7 @@ function reply(response, status, body, type = 'application/json; charset=utf-8')
 }
 
 export async function start(options = {}) {
-  const root = await realpath(project);
+  const root = await realpath(options.rootDirectory ?? project);
   const mode = options.mode ?? 'demo';
   if (!['demo', 'isolated', 'desktop'].includes(mode)) throw new Error('可用模式为 demo、isolated 和 desktop');
   const directory = await projectDirectory(root, options.dataDirectory ?? '.synapse');

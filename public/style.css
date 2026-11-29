@@ -49,6 +49,39 @@ h1, h2, h3, p { margin: 0; }
 .mode-badge.isolated::before { background: #20a077; }
 .mode-badge.desktop::before { background: #9d77cd; }
 #mobile-sessions { display: none; }
+.desktop-workspace { display: none; }
+.native-window .app-bar {
+  --caption: calc(100% - env(titlebar-area-width, calc(100% - 144px)) - env(titlebar-area-x, 0px));
+  height: 54px; padding: 0 calc(var(--caption) + 14px) 0 16px; gap: 12px;
+  -webkit-app-region: drag; background: #fbfcff;
+}
+.native-window .app-bar button, .native-window .app-bar a, .native-window .desktop-options { -webkit-app-region: no-drag; }
+.native-window .workspace, .native-window .workspace.details-closed { height: calc(100dvh - 54px); }
+.native-window .project-label, .native-window .brand-divider { display: none; }
+.native-window .view-tabs { gap: 15px; }
+.native-window .brand { font-size: 16px; }
+.native-window .logo { width: 27px; height: 27px; }
+.native-window .desktop-workspace {
+  display: flex; min-width: 100px; max-width: clamp(130px, 19vw, 230px); align-items: center; gap: 6px;
+  background: #fff; border: 1px solid var(--line-strong); border-radius: 8px; padding: 6px 8px;
+  color: var(--muted); text-align: left; font-size: 11px;
+}
+.desktop-workspace:hover { border-color: #b7adf5; background: #f8f6ff; }
+.desktop-workspace strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink); }
+.desktop-workspace-label { white-space: nowrap; }
+.desktop-options[popover] {
+  position: fixed; margin: 0; top: 50px; left: 164px; width: 286px; max-width: calc(100vw - 22px);
+  border: 1px solid #dedff1; border-radius: 12px; padding: 12px; background: white; color: var(--ink);
+  box-shadow: 0 15px 45px #22274425;
+}
+.desktop-options-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; }
+.desktop-options-head span { color: var(--soft); font-size: 10px; font-variant-numeric: tabular-nums; }
+.desktop-options p { color: var(--muted); font-size: 11px; margin: 5px 0 10px; overflow-wrap: anywhere; }
+.desktop-options-list { display: grid; gap: 2px; }
+.desktop-options-list button { background: transparent; border: 0; border-radius: 7px; text-align: left; padding: 7px 8px; font-size: 12px; display: flex; justify-content: space-between; align-items: center; color: var(--ink); }
+.desktop-options-list button:hover, .desktop-options-list .current-source, .desktop-options-list button[aria-pressed="true"] { background: #f2f0ff; color: var(--indigo); }
+.desktop-options-foot { margin-top: 7px; padding-top: 6px; border-top: 1px solid var(--line); }
+.desktop-recents-label { margin: 0 8px; }
 .button, .icon-button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line-strong); background: #fff; border-radius: 8px; font-size: 13px; font-weight: 650; min-height: 35px; padding: 6px 11px; white-space: nowrap; }
 .button:hover, .icon-button:hover { background: #f4f3ff; border-color: #c5c0f4; }
 .button.primary { background: var(--indigo); border-color: var(--indigo); color: #fff; }

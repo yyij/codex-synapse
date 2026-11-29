@@ -12,6 +12,24 @@
     <a class="brand" href="/" aria-label="Codex Synapse 首页"><i class="logo" aria-hidden="true"><span></span></i><span>Codex <strong>Synapse</strong></span></a>
     <span class="brand-divider"></span>
     <span class="project-label" id="project-label">codex-synapse</span>
+    <button class="desktop-workspace" id="desktop-switch" popovertarget="desktop-options" hidden>
+      <span class="desktop-workspace-label">工作区</span><strong id="desktop-workspace-name"></strong><span aria-hidden="true">⌄</span>
+    </button>
+    <div class="desktop-options" id="desktop-options" popover>
+      <div class="desktop-options-head"><strong>会话来源</strong><span id="desktop-version"></span></div>
+      <p id="desktop-workspace-path"></p>
+      <div class="desktop-options-list">
+        <button type="button" data-native-action="workspace">选择 Codex 工作区 <kbd>Ctrl O</kbd></button>
+        <button type="button" data-native-action="desktop">本机 Codex 会话</button>
+        <button type="button" data-native-action="demo">演示地图</button>
+        <button type="button" data-native-action="isolated">项目隔离会话</button>
+      </div>
+      <div class="desktop-options-list desktop-options-foot" id="desktop-recents" hidden></div>
+      <div class="desktop-options-list desktop-options-foot">
+        <button type="button" data-native-action="pin" aria-pressed="false">窗口置顶</button>
+        <button type="button" data-native-action="data">打开数据文件夹</button>
+      </div>
+    </div>
     <nav class="view-tabs" aria-label="工作区视图">
       <button id="map-tab" class="view-tab active" aria-current="page">会话地图</button>
       <button id="overview-tab" class="view-tab">项目总览</button>

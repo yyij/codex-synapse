@@ -1,6 +1,7 @@
 import { buildGraph, mountGraph, nodeKey } from './graph.mjs';
 
 const $ = (id) => document.getElementById(id);
+const desktopWindow = window.synapseDesktop;
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
@@ -720,6 +721,14 @@ async function refresh({ quiet = false } = {}) {
   if (workspace.workspacePath) {
     projectLabel.title = workspace.workspacePath;
     projectLabel.textContent = workspace.workspacePath.split(/[\\/]/).filter(Boolean).at(-1);
+    if (desktopWindow) {
+      $('desktop-workspace-path').textContent = workspace.workspacePath;
+      $('desktop-workspace-name').textContent = projectLabel.textContent;
+      $('desktop-version').textContent = 'v' + workspace.version;
+      for (const button of $('desktop-options').querySelectorAll('button[data-native-action]')) {
+        button.classList.toggle('current-source', button.dataset.nativeAction === workspace.mode);
+      }
+    }
   }
   badge.classList.toggle('isolated', workspace.mode === 'isolated');
   badge.classList.toggle('desktop', workspace.mode === 'desktop');
@@ -822,6 +831,62 @@ document.addEventListener('keydown', (event) => {
   }
 });
 setDetails(details);
+if (desktopWindow) {
+  document.body.classList.add('native-window');
+  $('desktop-switch').hidden = false;
+  const pin = $('desktop-options').querySelector('[data-native-action="pin"]');
+  desktopWindow.status().then((status) => {
+    pin.setAttribute('aria-pressed', String(status.pinned));
+    const choices = (status.recentWorkspaces ?? []).filter((path) => status.mode !== 'desktop' || path !== status.workspace);
+    if (choices.length) {
+      const recents = $('desktop-recents');
+      recents.innerHTML = '<span class="muted small desktop-recents-label">最近工作区</span>' +
+        choices.map((path) => '<button type="button" data-native-action="recent" data-workspace-path="' + escape(path) +
+          '" title="' + escape(path) + '">' + escape(path.split(/[\\/]/).filter(Boolean).at(-1)) + '</button>').join('');
+      recents.hidden = false;
+    }
+  }).catch(reportError);
+  $('desktop-options').addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-native-action]');
+    if (!button) return;
+    const action = button.dataset.nativeAction;
+    button.disabled = true;
+    try {
+      if (action === 'pin') {
+        const pinned = await desktopWindow.keepOnTop();
+        pin.setAttribute('aria-pressed', String(pinned));
+        notify(pinned ? '窗口已置顶' : '已取消置顶');
+      } else if (action === 'data') {
+        await desktopWindow.showData();
+      } else {
+        if (briefText && !window.confirm('切换来源会关闭当前交接稿。继续吗？')) return;
+        if (action === 'workspace') await desktopWindow.chooseWorkspace();
+        else if (action === 'recent') await desktopWindow.recentWorkspace(button.dataset.workspacePath);
+        else await desktopWindow.switchMode(action);
+        if ($('desktop-options').matches(':popover-open')) $('desktop-options').hidePopover();
+      }
+    } catch (error) { reportError(error); }
+    finally { button.disabled = false; }
+  });
+  const runDesktopCommand = (action) => {
+    if (action === 'refresh') refresh().catch(reportError);
+    if (action === 'search' && !$('dialog').open) {
+      showView('map');
+      $('search').focus();
+      $('search').select();
+    }
+  };
+  desktopWindow.onCommand(runDesktopCommand);
+  document.addEventListener('keydown', (event) => {
+    if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.isComposing) return;
+    const key = event.key.toLowerCase();
+    if (key === 'f' || key === 'k' || key === 'r' || key === 'o') {
+      event.preventDefault();
+      if (key === 'o') desktopWindow.chooseWorkspace().catch(reportError);
+      else runDesktopCommand(key === 'r' ? 'refresh' : 'search');
+    }
+  });
+}
 refresh().catch(reportError);
 let lastDesktopCheck = 0;
 function refreshDesktop() {
