@@ -84,6 +84,18 @@ Synapse 的界面服务监听 `127.0.0.1`。桌面接入依赖本机 Codex 的�
 
 本项目采用 [MIT 许可证](./LICENSE)。Windows 构建包含 Electron，并保留随附的许可证声明。
 
-## 致谢
+## 与 dsh-synapse 的关系
 
-会话地图和按分支整理工作路线的思路受到 **liangmianya 的 [dsh-synapse](https://github.com/liangmianya/dsh-synapse)** 启发。原作是面向 DeepSeek Harness 的可视化对话工作台，感谢其维护者与贡献者。Codex Synapse 是面向 OpenAI Codex 的独立实现，包含自己的桌面窗口和 Codex 接入。参考项目的许可证见其 [MIT License](https://github.com/liangmianya/dsh-synapse/blob/main/LICENSE)。
+会话地图和按分支整理工作路线的思路受到 **liangmianya 创建的 [dsh-synapse](https://github.com/liangmianya/dsh-synapse)** 启发。两者共享的设计思路，是把会话轮次和实际分叉点画到地图上，由各自的原生系统保存会话。感谢原作的维护者与贡献者。Codex Synapse 是面向 OpenAI Codex 的独立实现，由本仓库单独维护。
+
+| 对比维度 | dsh-synapse | Codex Synapse |
+| --- | --- | --- |
+| 宿主和启动方式 | DeepSeek Harness 插件。在 DSH 界面内打开地图，复用 DSH 自带的 Web 服务。 | 可作为 Windows x64 独立 Electron 应用运行，也可由本地 Node.js 服务提供浏览器地图。可选的 Codex 插件提供地图启动入口。 |
+| 会话数据 | 接入 DSH 的 Host 和 Client 会话服务，以 DSH 原生会话为历史来源。 | 使用 Codex 原生会话与轮次 ID，通过只读 SQLite 快照读取已保存的历史，通过 Codex App Server 执行受支持的原生操作。隔离模式使用项目内单独的 Codex 存储。 |
+| 地图与对话联动 | 在地图或 DSH 原生对话里切换会话时，两处同步当前会话。 | 地图定期读取 Codex 已保存的记录，包括在 Codex 里新增的轮次。点 **在 Codex 打开** 可跳到对应会话。Windows 本机 Codex 模式也可通过 App Server 新建或继续会话。 |
+| 按轮次分叉 | 按 DSH 原生分叉点连接卡片，新分支归入 DSH 工作区。 | Windows 本机 Codex 模式通过 Codex App Server 从受支持的已完成轮次创建原生分支。浏览器桌面历史模式创建的分支保存在项目隔离区。 |
+| 画布和阅读 | 支持画布导航、在卡片正文内选中文字，以及在侧栏查看完整回复和折叠的工具过程。 | 拖动画布或卡片正文可以平移，拖动手柄可以移动卡片。可在轮次详情中选中和引用文字，完整回复及工具输出按需加载。 |
+| 追问与后续工作 | 支持继续追问、引用回复、编辑快捷补充词。归档状态和 DSH 侧栏共用。 | 项目总览支持记录决定、整理会话分组、跨分支汇总和编辑交接稿。Windows 本机 Codex 模式从地图发起的轮次使用只读文件权限。 |
+| 上手条件 | 按 DSH 桌面或 Web profile 安装插件，再从 DSH 中打开地图。 | 有 Node.js 即可运行内置离线演示。使用原生会话功能时，运行 Windows 应用并连接兼容的本机 Codex。 |
+
+dsh-synapse 的安装和功能见[上游 README](https://github.com/liangmianya/dsh-synapse#readme)，授权见上游的 [MIT 许可证](https://github.com/liangmianya/dsh-synapse/blob/main/LICENSE)。Codex Synapse 的接入方式见本项目的[桌面接入指南](./docs/desktop-integration.md)。

@@ -84,6 +84,18 @@ Synapse serves the interface on `127.0.0.1`. Desktop compatibility depends on th
 
 Released under the [MIT License](./LICENSE). The Windows build includes Electron and preserves its bundled license notices.
 
-## Acknowledgments
+## Relationship to dsh-synapse
 
-The conversation-map concept and branch-oriented workflow were inspired by **liangmianya's [dsh-synapse](https://github.com/liangmianya/dsh-synapse)**, a visual conversation workspace for DeepSeek Harness. Credit for the original project and its design goes to its maintainers and contributors. Codex Synapse is an independent implementation for OpenAI Codex, with its own desktop shell and Codex integration. The reference project publishes its own [MIT license](https://github.com/liangmianya/dsh-synapse/blob/main/LICENSE).
+**[dsh-synapse](https://github.com/liangmianya/dsh-synapse)**, created by **liangmianya**, is the inspiration for the conversation-map concept and branch-oriented workflow. The shared design is to make turns and fork points visible on a canvas while keeping sessions in their native system. Thanks to the upstream maintainers and contributors for that design. Codex Synapse is an independently maintained implementation for OpenAI Codex.
+
+| Aspect | dsh-synapse | Codex Synapse |
+| --- | --- | --- |
+| Host and launch | A DeepSeek Harness plugin. The map opens from the DSH interface and uses the existing DSH web server. | A standalone Windows x64 Electron app or a browser map served by Node.js on the local machine. An optional Codex launcher opens the map. |
+| Session data | Uses DSH's host and client session services. Native DSH sessions are the source of truth for conversation history. | Uses saved Codex thread and turn IDs. It reads local history through read-only SQLite snapshots and uses Codex App Server for supported native operations. Isolated mode uses a separate project-local Codex store. |
+| Map and chat synchronization | Switching sessions in the map or in DSH's native chat keeps the active session in sync. | The map periodically reads saved Codex history, including new turns written in Codex. **在 Codex 打开** jumps to the corresponding thread. Windows native mode can also create or continue that thread through App Server. |
+| Branching from a turn | Connects cards at their native DSH fork points. New branches belong to the DSH workspace. | Windows native mode forks supported completed turns through Codex App Server. Forks created from the browser's desktop-history mode go into the project-isolated Codex store. |
+| Map gestures and reading | Provides canvas navigation, in-card text selection, and a side panel with full replies and folded tool activity. | Dragging the canvas or a card body pans the map. A card handle moves the card. Text selection and quoting are available in the turn details panel, where full replies and tool output load on demand. |
+| Follow-up work | Supports follow-up prompts, quoting replies, editable prompt shortcuts, and archiving shared with DSH's sidebar. | Adds a project overview for decisions, session groups, cross-branch summaries, and editable handoff drafts. Windows native mode uses read-only file permissions for turns started from the map. |
+| Getting started | Install the plugin in the appropriate DSH desktop or web profile, then open the map within DSH. | Try the bundled offline demo with Node.js. For native Codex sessions, run the Windows app with a compatible local Codex installation. |
+
+See the [upstream README](https://github.com/liangmianya/dsh-synapse#readme) for dsh-synapse's installation and capabilities, and its [MIT license](https://github.com/liangmianya/dsh-synapse/blob/main/LICENSE) for upstream licensing. The [Codex Synapse integration guide](./docs/desktop-integration.md) explains its own connection to Codex.
