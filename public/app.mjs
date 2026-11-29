@@ -2,6 +2,28 @@ import { buildGraph, mountGraph, nodeKey } from './graph.mjs';
 
 const $ = (id) => document.getElementById(id);
 const desktopWindow = window.synapseDesktop;
+const textRegion = (node) => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)
+  ?.closest('[data-selectable], input, textarea, [contenteditable="true"]');
+document.addEventListener('selectstart', (event) => {
+  if (!textRegion(event.target)) event.preventDefault();
+});
+document.addEventListener('selectionchange', () => {
+  const selection = window.getSelection();
+  if (selection?.rangeCount && !textRegion(selection.anchorNode)?.contains(selection.focusNode)) {
+    selection.removeAllRanges();
+  }
+});
+document.addEventListener('dragstart', (event) => event.preventDefault());
+document.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
+      event.isComposing || event.key.toLowerCase() !== 'a') return;
+  const field = event.target;
+  if (field instanceof HTMLTextAreaElement ||
+      (field instanceof HTMLInputElement && ['text', 'search', 'url', 'tel', 'password'].includes(field.type))) {
+    event.preventDefault();
+    field.select();
+  }
+});
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
@@ -346,13 +368,13 @@ function fillDetail(body, node) {
     ? '还有更多记录，可在 Codex 中查看原会话。' : '已显示前 50 个条目。') + '</p>' : '';
   if (detailTab === 'tools') {
     $('detail-body').innerHTML = body.tools?.map((tool) => '<details class="tool-entry"><summary>' +
-      escape(tool.name) + '</summary><pre class="output">' + escape(tool.detail || tool.status) +
+      escape(tool.name) + '</summary><pre class="output" data-selectable>' + escape(tool.detail || tool.status) +
       '</pre></details>').join('') + warning || '<p class="muted">此轮没有已记录的工具过程。</p>';
     return;
   }
   $('detail-body').innerHTML =
-    '<div><h3>用户提问</h3><div class="prompt-box">' + escape(body.prompt || node.turn.prompt) + '</div></div>' +
-    '<div><h3>Codex 回复</h3><div id="response-text" class="response-text">' + escape(body.answer) + '</div></div>' +
+    '<div><h3>用户提问</h3><div class="prompt-box" data-selectable>' + escape(body.prompt || node.turn.prompt) + '</div></div>' +
+    '<div><h3>Codex 回复</h3><div id="response-text" class="response-text" data-selectable>' + escape(body.answer) + '</div></div>' +
     warning + '<div class="field-inline">' +
     (canQuote()
       ? '<button class="source-link" data-action="quote">引用选中文字</button>' : '') +
@@ -693,8 +715,8 @@ function renderManager() {
     '<div class="manager-history" id="manager-history" aria-live="polite">' +
     (entries.length ? entries.map((entry) => '<article class="manager-exchange"><header><strong>' +
       escape(names[entry.task] ?? entry.task) + '</strong><span>' + escape(formatDate(entry.time)) +
-      '</span></header><p class="manager-question">' + escape(entry.prompt) +
-      '</p><div class="manager-reply">' + escape(entry.status === 'inProgress' ? '正在整理…' : entry.reply) + '</div>' +
+      '</span></header><p class="manager-question" data-selectable>' + escape(entry.prompt) +
+      '</p><div class="manager-reply" data-selectable>' + escape(entry.status === 'inProgress' ? '正在整理…' : entry.reply) + '</div>' +
       (entry.sources.length ? '<div class="manager-sources">' + entry.sources.map((source, i) =>
         '<button type="button" class="source-link" data-manager-entry="' + escape(entry.id) + '" data-manager-source="' +
         i + '">' + escape(source.label) + '</button>').join('') + '</div>' : '') +

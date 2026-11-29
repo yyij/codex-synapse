@@ -52,33 +52,42 @@ export function buildGraph(threads, positions = {}, lanes = new Map()) {
   return { nodes, edges, byKey, rows, findTurn };
 }
 
-const make = (tag, className, value) => {
+const make = (tag, className) => {
   const entry = document.createElement(tag);
   entry.className = className;
-  if (value != null) entry.textContent = value;
   return entry;
 };
+
+function cardLabel(tag, className, value) {
+  const label = make(tag, className);
+  label.dataset.cardLabel = value;
+  label.setAttribute('aria-hidden', 'true');
+  return label;
+}
 
 function makeCard(node) {
   const card = make('button', 'map-card');
   card.type = 'button';
   card.dataset.key = node.key;
   const top = make('span', 'card-top');
-  const grip = make('span', 'card-grip', '⠿');
+  const grip = cardLabel('span', 'card-grip', '⠿');
   grip.dataset.grip = 'true';
   grip.title = '拖动卡片';
   top.append(make('i', 'dot ' + (node.thread.parent ? 'teal' : 'indigo')),
-    make('span', 'card-thread', node.thread.name), grip);
-  const title = make('span', 'card-title', node.turn?.prompt || (node.turn ? '系统事件' : '等待下一轮'));
-  const excerpt = make('span', 'card-excerpt', node.turn?.excerpt || (node.thread.anchor ? '已继承分叉点前的对话' : '发送消息后将在这里显示'));
+    cardLabel('span', 'card-thread', node.thread.name), grip);
+  const title = node.turn?.prompt || (node.turn ? '系统事件' : '等待下一轮');
+  const excerpt = node.turn?.excerpt || (node.thread.anchor ? '已继承分叉点前的对话' : '发送消息后将在这里显示');
+  const round = node.turn ? '第 ' + node.turn.number + ' 轮' : '会话';
   const foot = make('span', 'card-foot');
   const flags = [];
   if (node.turn?.tools) flags.push(node.turn.tools + ' 个工具');
   if (node.turn?.compacted) flags.push('已压缩');
   if (node.turn?.status === 'inProgress') flags.push('进行中');
-  foot.append(make('b', '', node.turn ? '第 ' + node.turn.number + ' 轮' : '会话'),
-    make('span', node.turn?.status === 'inProgress' ? 'pending' : '', flags.join(' · ')));
-  card.append(top, title, excerpt, foot);
+  foot.append(cardLabel('b', '', round),
+    cardLabel('span', node.turn?.status === 'inProgress' ? 'pending' : '', flags.join(' · ')));
+  card.setAttribute('aria-label', [node.thread.name, round, title, ...flags].join('，'));
+  card.setAttribute('aria-description', excerpt);
+  card.append(top, cardLabel('span', 'card-title', title), cardLabel('span', 'card-excerpt', excerpt), foot);
   return card;
 }
 
@@ -92,7 +101,6 @@ export function mountGraph(elements, callbacks) {
   let scale = 1;
   let offset = { x: 0, y: 0 };
   let drag = null;
-  let skipClick = false;
   let fitOnRender = true;
 
   const draw = () => {
@@ -208,27 +216,28 @@ export function mountGraph(elements, callbacks) {
     callbacks.viewChanged();
   }
   viewport.addEventListener('click', (event) => {
-    if (skipClick) return;
+    // Pointer clicks are handled by the captured gesture. Buttons still support keyboard activation.
+    if (event.detail !== 0) return;
     const key = event.target.closest('[data-key]')?.dataset.key;
     if (key) callbacks.pick(key);
   });
   viewport.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 && event.button !== 1) return;
-    if (!event.isPrimary || event.target.closest('.map-controls, .map-legend')) return;
+    if (drag || !event.isPrimary || event.target.closest('.map-controls, .map-legend')) return;
+    event.preventDefault();
+    window.getSelection()?.removeAllRanges();
     const card = event.target.closest('[data-key]');
-    const node = card && event.button === 0 && event.target.closest('[data-grip]')
-      ? graph.byKey.get(card.dataset.key) : null;
-    skipClick = false;
+    const key = event.button === 0 ? card?.dataset.key : undefined;
+    const node = key && event.target.closest('[data-grip]') ? graph.byKey.get(key) : null;
     drag = { id: event.pointerId, clientX: event.clientX, clientY: event.clientY,
-      original: node ? { x: node.x, y: node.y } : { ...offset }, node, moved: false };
-    if (event.button === 1) event.preventDefault();
+      original: node ? { x: node.x, y: node.y } : { ...offset }, key, node, moved: false };
+    viewport.setPointerCapture(event.pointerId);
+    (key ? card : viewport).focus({ preventScroll: true });
   });
-  viewport.addEventListener('dragstart', (event) => event.preventDefault());
-  viewport.addEventListener('pointermove', (event) => {
+  const moveDrag = (event) => {
     if (!drag || drag.id !== event.pointerId) return;
     const dx = event.clientX - drag.clientX, dy = event.clientY - drag.clientY;
     if (!drag.moved && Math.hypot(dx, dy) < 4) return;
-    if (!drag.moved) viewport.setPointerCapture(event.pointerId);
     drag.moved = true;
     viewport.classList.add('dragging');
     if (drag.node) {
@@ -238,24 +247,32 @@ export function mountGraph(elements, callbacks) {
       offset = { x: drag.original.x + dx, y: drag.original.y + dy };
     }
     queue();
-  });
+  };
+  viewport.addEventListener('pointermove', moveDrag);
   const endDrag = (event) => {
     if (!drag || drag.id !== event.pointerId) return;
-    if (drag.moved) {
-      skipClick = true;
-      setTimeout(() => { skipClick = false; }, 0);
-      if (drag.node && event.type === 'pointerup') callbacks.move(drag.node);
-      if (drag.node && event.type !== 'pointerup') Object.assign(drag.node, drag.original);
-      if (!drag.node) callbacks.viewChanged();
-    }
+    const complete = event.type === 'pointerup';
+    if (complete) moveDrag(event);
+    const { moved, node, original, key } = drag;
     drag = null;
     viewport.classList.remove('dragging');
+    if (moved && node) {
+      if (complete) callbacks.move(node);
+      else Object.assign(node, original);
+    } else if (moved) {
+      if (complete) callbacks.viewChanged();
+      else offset = original;
+    } else if (complete && key) {
+      callbacks.pick(key);
+    }
     queue();
   };
   viewport.addEventListener('pointerup', endDrag);
   viewport.addEventListener('pointercancel', endDrag);
   viewport.addEventListener('lostpointercapture', endDrag);
-  viewport.addEventListener('pointerleave', (event) => { if (!drag?.moved) endDrag(event); });
+  for (const type of ['contextmenu', 'dragover', 'drop']) {
+    viewport.addEventListener(type, (event) => event.preventDefault());
+  }
   viewport.addEventListener('wheel', (event) => {
     if (event.target.closest('.map-controls')) return;
     event.preventDefault();
@@ -271,6 +288,11 @@ export function mountGraph(elements, callbacks) {
     }
   }, { passive: false });
   viewport.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+      event.preventDefault();
+      window.getSelection()?.removeAllRanges();
+      return;
+    }
     if (event.key === '+' || event.key === '=') zoom(1.15);
     else if (event.key === '-') zoom(1 / 1.15);
     else if (event.key === '0') fit();

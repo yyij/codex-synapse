@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { start } from '../server/main.mjs';
 import { initialState } from '../server/store.mjs';
 import { removeFixture } from './scratch.mjs';
+import { verifyCanvasInteraction } from './canvas-interaction.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const output = resolve(root, '.runtime/qa');
@@ -89,16 +90,7 @@ try {
   await command('Page.navigate', { url: app.url });
   await wait('document.querySelectorAll(".map-card").length === 7 && !!document.querySelector("#response-text")');
   await screenshot('map-desktop');
-  const title = await evaluate('(() => { const r = document.querySelector("[data-key=\'demo-main:s2\'] .card-title").getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()');
-  const oldCamera = await evaluate('document.querySelector("#stage").style.transform');
-  const oldSelection = await evaluate('document.querySelector(".map-card.selected")?.dataset.key');
-  await command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...title });
-  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: title.x + 48, y: title.y + 31 });
-  await command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: title.x + 48, y: title.y + 31 });
-  await wait('document.querySelector("#stage").style.transform !== ' + JSON.stringify(oldCamera));
-  assert.equal(await evaluate('window.getSelection().toString()'), '');
-  assert.equal(await evaluate('document.querySelector(".map-card.selected")?.dataset.key'), oldSelection);
-  await click('#center-graph');
+  await verifyCanvasInteraction({ command, evaluate, wait });
   const grip = await evaluate('(() => { const r = document.querySelector("[data-key=\'demo-main:s2\'] .card-grip").getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()');
   await command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...grip });
   await command('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: grip.x + 54, y: grip.y + 24 });

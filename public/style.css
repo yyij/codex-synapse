@@ -17,7 +17,8 @@
   --radius: 12px;
 }
 *, *::before, *::after { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; }
+body { margin: 0; min-width: 320px; user-select: none; }
+[data-selectable], input, textarea, [contenteditable="true"] { user-select: text; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; color: inherit; }
 button:disabled { cursor: default; opacity: .48; }
@@ -163,8 +164,8 @@ input[type="checkbox"] { accent-color: var(--indigo); }
   background-color: #f7f9ff; background-image: radial-gradient(circle, #cbd4ea 1px, transparent 1.35px);
   background-size: 20px 20px; background-position: 0 0; cursor: grab; outline-offset: -3px;
 }
-.viewport .map-card * { -webkit-user-drag: none; }
 .viewport.dragging { cursor: grabbing; }
+.viewport.dragging .map-card, .viewport.dragging .card-grip { cursor: grabbing; }
 #edges, .stage { position: absolute; inset: 0; pointer-events: none; }
 .stage { transform-origin: 0 0; }
 .map-card {
@@ -174,6 +175,7 @@ input[type="checkbox"] { accent-color: var(--indigo); }
 }
 .map-card:hover { border-color: #b2a8fb; box-shadow: 0 6px 19px #443aa522; }
 .map-card.selected { border: 2px solid #7363ec; padding: 10px 11px; box-shadow: 0 0 0 4px #e0dcff90, 0 8px 21px #4637a826; }
+[data-card-label]::before { content: attr(data-card-label); }
 .card-top, .card-foot { color: var(--muted); display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 10px; line-height: 20px; }
 .card-top .card-thread { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card-top .dot { flex: 0 0 auto; }

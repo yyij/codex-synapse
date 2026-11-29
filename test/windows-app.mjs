@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { removeFixture } from './scratch.mjs';
+import { verifyCanvasInteraction } from './canvas-interaction.mjs';
 import { windowsStatus } from '../scripts/launch-windows.mjs';
 
 if (process.platform !== 'win32') throw new Error('Windows 验收须在 Windows 上运行');
@@ -162,13 +163,8 @@ try {
   assert.equal(pinMessage, '窗口已置顶');
   assert.equal(await evaluate('window.synapseDesktop.status().then(x => x.pinned)'), true);
   await click('#desktop-switch');
-  const cardTitle = await evaluate('(() => { const r = document.querySelector(".card-title").getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()');
-  const originalCamera = await evaluate('document.querySelector("#stage").style.transform');
-  await command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, ...cardTitle });
-  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: cardTitle.x + 48, y: cardTitle.y + 32 });
-  await command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: cardTitle.x + 48, y: cardTitle.y + 32 });
-  await wait('document.querySelector("#stage").style.transform !== ' + JSON.stringify(originalCamera));
-  assert.equal(await evaluate('window.getSelection().toString()'), '');
+  await wait('!!document.querySelector("#response-text")?.firstChild');
+  await verifyCanvasInteraction({ command, evaluate, wait });
 
   const duplicate = spawn(build.executable, args, { cwd: root, env: environment, stdio: 'ignore' });
   const [duplicateExit] = await Promise.race([once(duplicate, 'exit'), delay(9000, [-1], { ref: false })]);
@@ -177,7 +173,7 @@ try {
   assert.equal((await status()).pid, demo.pid);
 
   await click('[data-native-action="desktop"]');
-  await wait('document.querySelector(".map-card")?.innerText.includes("验证原生窗口读取会话")');
+  await wait('document.querySelector(".map-card")?.getAttribute("aria-label").includes("验证原生窗口读取会话")');
   const desktop = await status();
   assert.equal(desktop.mode, 'desktop');
   assert.deepEqual(await windowsStatus(scratch), {
