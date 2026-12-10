@@ -69,7 +69,7 @@ export function codexEnvironment(home, temp) {
 }
 
 export async function connectCodex({
-  root, home, temp, executable, onEvent = () => {}, onDiagnostic, experimental = false, nativeDesktop = false
+  root, home, temp, executable, onEvent = () => {}, onDiagnostic, experimental = false, nativeDesktop = false, socket
 }) {
   const env = codexEnvironment(home, temp);
   if (nativeDesktop) {
@@ -78,7 +78,7 @@ export async function connectCodex({
     }
   }
   if (onDiagnostic) env.RUST_LOG = 'warn,codex_core=debug,codex_api=trace';
-  const args = ['app-server', '--listen', 'stdio://'];
+  const args = socket ? ['app-server', 'proxy', '--sock', socket] : ['app-server', '--listen', 'stdio://'];
   if (!nativeDesktop) args.push('-c', 'cli_auth_credentials_store="file"');
   const child = spawn(await findCodex(executable), args, {
     cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env
@@ -218,6 +218,16 @@ async function pages(rpc, method, params) {
   return data;
 }
 
+export async function modelCatalog(rpc) {
+  return (await pages(rpc, 'model/list', { limit: 50, includeHidden: false }))
+    .filter((entry) => !entry.hidden && (entry.model || entry.id))
+    .map((entry) => ({
+      id: entry.model || entry.id, label: entry.displayName || entry.model || entry.id,
+      isDefault: Boolean(entry.isDefault), defaultEffort: entry.defaultReasoningEffort ?? '',
+      efforts: (entry.supportedReasoningEfforts ?? []).map((effort) => effort.reasoningEffort).filter(Boolean)
+    }));
+}
+
 export async function isolatedProvider(root, store, {
   model, executable, runtimeDirectory = '.runtime', onDiagnostic, experimental = false
 } = {}) {
@@ -263,6 +273,7 @@ export async function isolatedProvider(root, store, {
   return {
     mode: 'isolated',
     capabilities,
+    models() { return modelCatalog(rpc); },
     settings() { return { syncMode: 'sync', defaultModel: selectedModel, models: selectedModel ? [selectedModel] : [] }; },
     setSettings(value = {}) {
       selectedModel = typeof value.defaultModel === 'string' ? value.defaultModel.trim().slice(0, 120) : selectedModel;
@@ -280,6 +291,7 @@ export async function isolatedProvider(root, store, {
         result.push(...await Promise.all(batch.map(async ([thread, isArchived]) => ({
           id: thread.id, source: 'isolated', cwd: thread.cwd, archived: isArchived,
           model: thread.model ?? null,
+          reasoningEffort: thread.reasoningEffort ?? null,
           name: thread.name || preview(thread.preview, 40) || '未命名会话',
           updated: thread.updatedAt * 1000, parent: thread.forkedFromId,
           status: thread.status?.type ?? 'idle', context: contexts.get(thread.id),
@@ -293,7 +305,7 @@ export async function isolatedProvider(root, store, {
       const page = await rpc.request('thread/items/list', { threadId, turnId, limit: 50, sortDirection: 'asc' });
       const body = normalizeTurn({ id: turnId, items: page.data.map((entry) => entry.item ?? entry) }, false, thread.cwd);
       if (page.nextCursor) body.more = true;
-      return body;
+      return { ...body, ...store.read().turnConfigurations?.[threadId + ':' + turnId] };
     },
     async fork(threadId, turnId) {
       await readThread(threadId);
@@ -315,13 +327,12 @@ export async function isolatedProvider(root, store, {
     async importFork(threadId, turnId, verifiedCopy) {
       return fork({ threadId, turnId, path: await this.retainSource(verifiedCopy) });
     },
-    async create(name, prompt, selected) {
+    async create(name, prompt, selected, effort) {
       const chosen = selected || selectedModel;
       if (prompt && !chosen) throw new Error('先为隔离模式设置模型并登录，再发送交接内容');
       const { thread } = await rpc.request('thread/start', { ...safeTurn, ...(chosen ? { model: chosen } : {}) });
       if (name) await rpc.request('thread/name/set', { threadId: thread.id, name });
-      if (prompt) await this.send(thread.id, prompt, chosen);
-      return { id: thread.id };
+      return prompt ? this.send(thread.id, prompt, chosen, effort) : { id: thread.id };
     },
     createManager() {
       return this.create('Synapse · 统筹对话', '');
@@ -334,7 +345,7 @@ export async function isolatedProvider(root, store, {
       if (turn.status === 'completed' && thread.status?.type === 'active') return { status: 'inProgress' };
       return { status: turn.status, message: turn.error?.message };
     },
-    async send(threadId, prompt, selected) {
+    async send(threadId, prompt, selected, effort) {
       const chosen = selected || selectedModel;
       if (!chosen) throw new Error('隔离模式尚未启用模型');
       if (sending.has(threadId)) throw new Error('此会话已有消息在发送');
@@ -342,15 +353,25 @@ export async function isolatedProvider(root, store, {
       try {
         const thread = await readThread(threadId);
         if (thread.status?.type === 'active') throw new Error('请等待当前轮次结束');
-        await rpc.request('thread/resume', { threadId, ...safeTurn, model: chosen, excludeTurns: true });
+        const resumed = await rpc.request('thread/resume', { threadId, ...safeTurn, model: chosen, excludeTurns: true });
         const { turn } = await rpc.request('turn/start', {
-          threadId, model: chosen, cwd: root, approvalPolicy: 'never',
+          threadId, model: chosen, ...(effort ? { effort } : {}), cwd: root, approvalPolicy: 'never',
           sandboxPolicy: { type: 'readOnly' }, input: [{ type: 'text', text: prompt, text_elements: [] }]
         });
+        await store.change((state) => {
+          state.turnConfigurations ??= {};
+          state.turnConfigurations[threadId + ':' + turn.id] = {
+            model: chosen, reasoningEffort: effort || resumed.reasoningEffort || null
+          };
+        }).catch(console.error);
         return { id: threadId, turnId: turn.id };
       } finally {
         sending.delete(threadId);
       }
+    },
+    async control(action, threadId, turnId, prompt) {
+      await readThread(threadId);
+      return controlTurn(rpc.request, action, threadId, turnId, prompt);
     },
     async archive(threadId, archived) {
       await readThread(threadId);
@@ -358,4 +379,13 @@ export async function isolatedProvider(root, store, {
       return { id: threadId };
     }
   };
+}
+
+export async function controlTurn(request, action, threadId, turnId, prompt) {
+  if (action === 'delete') await request('thread/delete', { threadId });
+  if (action === 'interrupt') await request('turn/interrupt', { threadId, turnId });
+  if (action === 'steer') {
+    await request('turn/steer', { threadId, expectedTurnId: turnId, input: [{ type: 'text', text: prompt, text_elements: [] }] });
+  }
+  return { id: threadId, turnId };
 }

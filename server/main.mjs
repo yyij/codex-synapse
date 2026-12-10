@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
-import { access, readFile, realpath, writeFile } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { access, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { resolve, join, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { demoProvider } from './demo.mjs';
@@ -30,6 +30,7 @@ const id = (value) => {
 };
 const string = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const point = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e7;
+const writeRoutes = new Set(['create', 'send', 'fork', 'archive', 'project/create', 'interrupt', 'steer', 'delete'].map((path) => '/api/' + path));
 
 class ClientError extends Error {}
 
@@ -94,7 +95,7 @@ export async function start(options = {}) {
   };
   const refresh = async () => ({
     ...projectWorkspace(await published(), store.read(), provider), version, workspacePath, pluginUrl,
-    settings: provider.settings?.() ?? store.read().settings ?? { syncMode: 'sync', defaultModel: '' },
+    settings: { syncMode: 'sync', defaultModel: '', ...store.read().settings },
     ...(options.nativeDesktop && provider.catalog ? { desktopProjects: await provider.catalog(), projectId: await provider.projectIdentity() } : {})
   });
   async function detail(threadId, turnId) {
@@ -124,12 +125,16 @@ export async function start(options = {}) {
       return { ok: true };
     }
     if (method === 'GET' && path === '/api/workspace') return refresh();
+    if (method === 'GET' && path === '/api/models') return { models: await provider.models?.() ?? [] };
     if (method === 'GET' && path === '/api/manager') return manager.view();
     if (method === 'GET' && path === '/api/turn') {
       return detail(id(url.searchParams.get('thread')), id(url.searchParams.get('turn')));
     }
     if (!['POST', 'PATCH'].includes(method)) return undefined;
     const input = await jsonBody(request, path === '/api/layout/changes' ? 2 * 1024 * 1024 : MAX_BODY);
+    if (writeRoutes.has(path) && store.read().settings?.syncMode === 'browse') {
+      throw new ClientError('当前为仅浏览模式。切换到同步模式后可操作会话。');
+    }
     if (method === 'POST' && path === '/api/manager') {
       if (!Array.isArray(input.threadIds) || input.threadIds.length > 8) throw new ClientError('最多可选择 8 个会话');
       const prompt = string(input.prompt, 1500);
@@ -142,19 +147,36 @@ export async function start(options = {}) {
     }
     if (method === 'POST' && path === '/api/create') {
       if (!provider.capabilities.create) throw new ClientError('此只读连接支持在 Codex 内创建会话');
-      return provider.create(string(input.name, 80), string(input.prompt, 14000), string(input.model, 120));
+      return provider.create(string(input.name, 80), string(input.prompt, 14000), string(input.model, 120), string(input.effort, 40));
     }
     if (method === 'POST' && path === '/api/project/create') {
       if (!provider.capabilities.projectCreate || !provider.createProject) throw new ClientError('当前连接不支持创建 Codex 项目');
       const name = string(input.name, 100);
       if (!name) throw new ClientError('请输入项目名称');
-      return provider.createProject(name);
+      let directory = workspacePath;
+      if (input.directory) {
+        const requested = string(input.directory, 2048);
+        if (!isAbsolute(requested)) throw new ClientError('请选择绝对路径的项目文件夹');
+        directory = await realpath(requested);
+        if (!(await stat(directory)).isDirectory()) throw new ClientError('请选择项目文件夹');
+      }
+      return provider.createProject(name, directory);
     }
     if (method === 'POST' && path === '/api/send') {
       const prompt = string(input.prompt, 14000);
       if (!prompt) throw new ClientError('请输入要发送的内容');
       if (!provider.send) throw new ClientError('请在个人 Codex 内发送消息');
-      return provider.send(id(input.threadId), prompt, string(input.model, 120));
+      if (!provider.capabilities.send) throw new Error('当前会话来源尚未启用模型或发送功能');
+      return provider.send(id(input.threadId), prompt, string(input.model, 120), string(input.effort, 40));
+    }
+    if (method === 'POST' && ['/api/interrupt', '/api/steer', '/api/delete'].includes(path)) {
+      if (!provider.control) throw new ClientError('当前连接不支持此操作');
+      const action = path.slice(5);
+      const threadId = id(input.threadId);
+      const turnId = action === 'delete' ? undefined : id(input.turnId);
+      const prompt = string(input.prompt, 14000);
+      if (action === 'steer' && !prompt) throw new ClientError('请输入补充消息');
+      return provider.control(action, threadId, turnId, prompt);
     }
     if (method === 'POST' && path === '/api/archive') {
       if (!provider.capabilities.archive) throw new ClientError('请在个人 Codex 内归档');
@@ -260,14 +282,25 @@ export async function start(options = {}) {
       });
     }
     if (method === 'PATCH' && path === '/api/settings') {
-      const syncMode = input.syncMode === 'browse' ? 'browse' : 'sync';
-      const defaultModel = string(input.defaultModel, 120);
-      const settings = { syncMode, defaultModel };
-      return store.change((state) => {
-        state.settings = settings;
-        provider.setSettings?.(settings);
-        return settings;
+      const shortcuts = input.shortcuts;
+      if (shortcuts !== undefined && (!Array.isArray(shortcuts) || shortcuts.length > 8)) throw new ClientError('最多可保存 8 个快捷追问词');
+      const saved = await store.change((state) => {
+        state.settings ??= { syncMode: 'sync' };
+        if (['sync', 'browse'].includes(input.syncMode)) state.settings.syncMode = input.syncMode;
+        if (Object.hasOwn(input, 'defaultModel')) state.settings.defaultModel = string(input.defaultModel, 120);
+        if (Object.hasOwn(input, 'reasoningEffort')) state.settings.reasoningEffort = string(input.reasoningEffort, 40);
+        if (input.map) state.mapSettings = mapSettings(input.map);
+        if (shortcuts) state.shortcuts = [...new Set(shortcuts.map((value) => string(value, 80)).filter(Boolean))];
+        if (input.widths) {
+          state.settings.sidebarWidths ??= {};
+          for (const name of ['projects', 'sessions', 'inspector']) {
+            if (Number.isFinite(input.widths[name])) state.settings.sidebarWidths[name] = Math.round(Math.min(560, Math.max(150, input.widths[name])));
+          }
+        }
+        return state.settings;
       });
+      provider.setSettings?.(saved);
+      return saved;
     }
     if (method === 'PATCH' && path === '/api/preferences') {
       const camera = input.camera;
@@ -320,7 +353,10 @@ export async function start(options = {}) {
       if (result === undefined) reply(response, 404, { error: '找不到该页面或接口' });
       else reply(response, 200, result);
     } catch (error) {
-      if (!response.headersSent) reply(response, error instanceof ClientError ? 400 : 409, { error: error.message });
+      if (!response.headersSent) reply(response, error instanceof ClientError ? 400 : 409, {
+        error: error.code === -32601 ? '当前 Codex App Server 版本不支持此操作。' : error.message,
+        ...(error.code === 'THREAD_BUSY' ? { code: error.code } : {})
+      });
     }
   });
   try {

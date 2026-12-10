@@ -205,6 +205,50 @@ try {
   assert.equal(await evaluate('fetch("/api/workspace").then(r=>r.json()).then(v=>v.mapSettings.snap)'), true);
   await click('#all-scope');
   await click('#center-graph');
+  await click('#open-settings');
+  await wait('!document.querySelector("#settings-page").hidden');
+  await evaluate('document.querySelector("#settings-drag-mode").value = "card"');
+  await click('#save-settings');
+  await wait('document.querySelector("#toast").textContent === "已保存应用设置"');
+  await screenshot('issues-11-23-settings');
+  await click('#settings-back');
+  await click('#locate-selection');
+  await wait('!!document.querySelector(".map-card.selected .card-action-right")');
+  const position = await evaluate(`(() => {
+    const card = document.querySelector('.map-card.selected');
+    const r = card.getBoundingClientRect();
+    return { key: card.dataset.key, x: r.x + r.width / 3, y: r.y + r.height / 3, camera: document.querySelector('#stage').style.transform };
+  })()`);
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: position.x, y: position.y });
+  await wait('getComputedStyle(document.querySelector(".map-card.selected .card-action-right")).visibility === "visible"');
+  const edgeActions = await evaluate(`(() => {
+    const card = document.querySelector('.map-card.selected');
+    const r = card.getBoundingClientRect();
+    return card.querySelector('.card-action-right').getBoundingClientRect().left >= r.right &&
+      card.querySelector('.card-action-top').getBoundingClientRect().bottom <= r.top &&
+      card.querySelector('.card-action-bottom').getBoundingClientRect().top >= r.bottom;
+  })()`);
+  assert.equal(edgeActions, true);
+  await screenshot('issues-11-23-card-actions');
+  await command('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, x: position.x, y: position.y, clickCount: 1 });
+  await command('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: position.x + 62, y: position.y + 34 });
+  await command('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', x: position.x + 62, y: position.y + 34, clickCount: 1 });
+  await wait('fetch("/api/workspace").then(r=>r.json()).then(v=>Boolean(v.layout[' + JSON.stringify(position.key) + ']))');
+  assert.equal(await evaluate('document.querySelector("#stage").style.transform'), position.camera);
+  await evaluate('document.querySelector("[data-pane=sessions]").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight",bubbles:true}))');
+  await wait('fetch("/api/workspace").then(r=>r.json()).then(v=>v.settings.sidebarWidths?.sessions > 228)');
+  await click('#mode-badge');
+  await click('[data-sync-mode=browse]');
+  await wait('document.querySelector("#new-chat").disabled && document.querySelector("#mode-badge").textContent === "仅浏览"');
+  await command('Page.reload');
+  await wait('document.querySelector("#mode-badge").textContent === "仅浏览"');
+  assert.equal(await evaluate('document.querySelector("#map-page").style.getPropertyValue("--session-size")'), '244px');
+  await click('#open-settings');
+  assert.equal(await evaluate('document.querySelector("#settings-drag-mode").value'), 'card');
+  await click('#settings-back');
+  await click('#mode-badge');
+  await click('[data-sync-mode=sync]');
+  await wait('!document.querySelector("#new-chat").disabled');
   await command('Emulation.setDeviceMetricsOverride', { width: 440, height: 900, deviceScaleFactor: 1, mobile: true });
   await click('#mobile-sessions');
   await click('[data-thread="demo-main"]');

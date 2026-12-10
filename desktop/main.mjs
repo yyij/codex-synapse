@@ -124,7 +124,9 @@ async function boot() {
       const { start } = await import('../server/main.mjs');
       if (request.mode === 'desktop' && !nativeWriter) {
         const { createDesktopWriter } = await import('../server/desktop-writer.mjs');
-        nativeWriter = await createDesktopWriter(root, { home: desktopHome, executable: process.env.SYNAPSE_CODEX });
+        nativeWriter = await createDesktopWriter(root, {
+          home: desktopHome, executable: process.env.SYNAPSE_CODEX, socket: process.env.SYNAPSE_CODEX_SOCKET
+        });
       }
       const open = await start({
         rootDirectory: root, mode: request.mode, port: 0, workspaceDirectory: workspace, nativeDesktop: true,
@@ -175,6 +177,12 @@ async function boot() {
     url: connection?.url ?? null, recentWorkspaces, panes, projectId: connection?.projectId ?? null
   }));
   invoke('choose', chooseWorkspace);
+  invoke('project-folder', async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: '选择项目文件夹', defaultPath: connection?.workspace, buttonLabel: '使用此文件夹', properties: ['openDirectory']
+    });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
   invoke('recent', (workspace) => {
     if (!recentWorkspaces.includes(workspace)) throw new Error('无法打开这个最近工作区');
     return setConnection({ mode: 'desktop', ...(workspace === lastDesktop.workspace ? {} : { workspace }) });

@@ -11,6 +11,11 @@ export const preview = (text, limit) => {
 };
 
 export function projectWorkspace(threads, state, provider) {
+  const writable = state.settings?.syncMode !== 'browse';
+  const capabilities = { ...provider.capabilities };
+  for (const key of ['create', 'send', 'fork', 'archive', 'nativeWrites', 'projectCreate']) {
+    if (!writable && key in capabilities) capabilities[key] = false;
+  }
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
   function getAnchor(thread) {
     const anchor = state.anchors[thread.id] ?? thread.anchor;
@@ -24,11 +29,14 @@ export function projectWorkspace(threads, state, provider) {
     const inheritedCount = anchor?.inheritedCount ?? 0;
     return {
       id: thread.id, name: thread.name, cwd: thread.cwd, updated: thread.updated,
-      model: thread.model ?? null,
+      model: thread.model ?? null, reasoningEffort: thread.reasoningEffort ?? null,
       source: thread.source, kind: thread.kind ?? (thread.parent ? 'branch' : 'root'), archived: Boolean(thread.archived),
-      canFork: (thread.canFork ?? provider.capabilities.fork) && provider.capabilities.fork,
-      canSend: (thread.canSend ?? provider.capabilities.send) && provider.capabilities.send,
-      canArchive: (thread.canArchive ?? provider.capabilities.archive) && provider.capabilities.archive,
+      canFork: (thread.canFork ?? capabilities.fork) && capabilities.fork,
+      canSend: (thread.canSend ?? capabilities.send) && capabilities.send,
+      canArchive: (thread.canArchive ?? capabilities.archive) && capabilities.archive,
+      canDelete: writable && Boolean(thread.canDelete ?? provider.control),
+      activeTurnId: thread.activeTurnId ?? (thread.status === 'active' ? thread.turns.at(-1)?.id : null),
+      canControl: writable && Boolean(thread.canControl ?? provider.control),
       status: thread.status ?? 'idle', parent: anchor?.threadId ?? thread.parent ?? null,
       anchor, inheritedCount, totalTurns: thread.turns.length, context: thread.context ?? null,
       focus: state.focus[thread.id] ?? { enabled: false, preset: 'implementation', notes: '' },
@@ -38,15 +46,16 @@ export function projectWorkspace(threads, state, provider) {
         id: turn.id, ...(turn.nativeIds?.length > 1 ? { nativeIds: turn.nativeIds } : {}),
         number: inheritedCount + index + 1, status: turn.status, time: turn.time,
         prompt: preview(turn.prompt, 104), excerpt: preview(turn.answer, 126), supplements: turn.supplements ?? 0,
-        tools: turn.tools?.length ?? 0, compacted: Boolean(turn.compacted), canFork: turn.canFork !== false
-        , cardMeta: state.cardMeta?.[thread.id + ':' + turn.id] ?? {}
+        tools: turn.tools?.length ?? 0, compacted: Boolean(turn.compacted), canFork: turn.canFork !== false,
+        ...(turn.liveLength ? { liveLength: turn.liveLength } : {}),
+        cardMeta: state.cardMeta?.[thread.id + ':' + turn.id] ?? {}
       }))
     };
   });
   const active = projected.filter((thread) => !thread.archived);
   return {
     mode: provider.mode,
-    capabilities: provider.capabilities,
+    capabilities,
     threads: projected, layout: state.layout, preferences: state.preferences,
     decisions: state.decisions, groups: state.groups ?? [], shortcuts: state.shortcuts ?? defaultShortcuts, mapSettings: state.mapSettings ?? {},
     cardMeta: state.cardMeta ?? {},

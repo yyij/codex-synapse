@@ -224,6 +224,15 @@ try {
 
   await click('[data-native-action="desktop"]');
   await wait('document.querySelector(".map-card")?.getAttribute("aria-label").includes("验证原生窗口读取会话")');
+  await command('Emulation.setDeviceMetricsOverride', { width: 960, height: 720, deviceScaleFactor: 1, mobile: false });
+  await wait('innerWidth === 960 && document.querySelector("#codex-projects").hidden');
+  const geometry = await evaluate(`(() => {
+    const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
+    return { rail: bounds('#sidebar-rail').width, gap: bounds('.map-column').left - bounds('#project-sessions').right };
+  })()`);
+  assert.ok(geometry.rail <= 44 && Math.abs(geometry.gap) < 2, '窄窗口保留真实栏宽且没有空白轨道');
+  await capture('issues-19-narrow-window');
+  await command('Emulation.clearDeviceMetricsOverride');
   const desktop = await status();
   assert.equal(desktop.mode, 'desktop');
   assert.deepEqual(await windowsStatus(scratch), {

@@ -82,20 +82,6 @@ function makeCard(node) {
   grip.title = '拖动卡片';
   top.append(make('i', 'dot ' + (node.thread.parent ? 'teal' : 'indigo')),
     cardLabel('span', 'card-thread', node.thread.name), grip);
-  const actions = make('span', 'card-actions');
-  if (node.thread.canSend && !node.thread.archived && node.thread.status !== 'active') {
-    const continueButton = make('button', 'card-action');
-    continueButton.type = 'button'; continueButton.dataset.cardAction = 'continue';
-    continueButton.dataset.cardLabel = '继续'; continueButton.setAttribute('aria-label', '继续会话'); continueButton.title = '继续会话';
-    actions.append(continueButton);
-  }
-  if (node.turn?.canFork && node.thread.canFork && !node.thread.archived && node.thread.status !== 'active' && node.turn.status === 'completed') {
-    const forkButton = make('button', 'card-action');
-    forkButton.type = 'button'; forkButton.dataset.cardAction = 'fork';
-    forkButton.dataset.cardLabel = '分支'; forkButton.setAttribute('aria-label', '从这里分支'); forkButton.title = '从这里分支';
-    actions.append(forkButton);
-  }
-  if (actions.childElementCount) card.append(actions);
   const title = node.turn?.prompt || (node.turn ? '附件消息' : '等待下一轮');
   const excerpt = node.turn?.excerpt || (node.thread.anchor ? '已继承分叉点前的对话' : '发送消息后将在这里显示');
   const round = node.turn ? '第 ' + node.turn.number + ' 轮' : '会话';
@@ -118,11 +104,21 @@ function makeCard(node) {
   prompt.dataset.preview = 'prompt';
   answer.dataset.preview = 'answer';
   card.append(top, prompt, answer, foot);
-  if (actions.childElementCount) {
-    const bottom = make('button', 'card-action card-action-bottom');
-    bottom.type = 'button'; bottom.dataset.cardAction = 'fork'; bottom.title = '从这里分支'; bottom.dataset.cardLabel = '↳ 分支'; bottom.setAttribute('aria-label', '从这里分支');
-    if (!(node.turn?.canFork && node.thread.canFork && !node.thread.archived && node.thread.status !== 'active' && node.turn.status === 'completed')) bottom.hidden = true;
-    card.append(bottom);
+  const addAction = (position, action, icon, label) => {
+    const button = make('button', 'card-action card-action-' + position);
+    button.type = 'button';
+    button.dataset.cardAction = action;
+    button.dataset.cardLabel = icon;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    card.append(button);
+  };
+  if (node.thread.canSend && !node.thread.archived) {
+    addAction('right', 'continue', '+', node.thread.canControl && node.thread.status === 'active' ? '补充消息' : '继续会话');
+  }
+  if (node.turn?.canFork && node.thread.canFork && !node.thread.archived && node.turn.status === 'completed') {
+    addAction('top', 'fork', '↱', '从这里分支');
+    addAction('bottom', 'fork', '↳', '从这里分支');
   }
   return card;
 }
@@ -336,7 +332,7 @@ export function mountGraph(elements, callbacks) {
   });
   viewport.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 && event.button !== 1) return;
-    if (drag || !event.isPrimary || event.target.closest('.map-controls, .map-legend')) return;
+    if (drag || !event.isPrimary || event.target.closest('.map-controls, .map-legend, .card-action')) return;
     clearPreview();
     event.preventDefault();
     window.getSelection()?.removeAllRanges();
@@ -410,7 +406,7 @@ export function mountGraph(elements, callbacks) {
   }, { passive: false });
   viewport.addEventListener('keydown', (event) => {
     const focusedCard = event.target.closest?.('.map-card');
-    if (focusedCard && !event.ctrlKey && !event.metaKey && !event.altKey &&
+    if (focusedCard === event.target && !event.ctrlKey && !event.metaKey && !event.altKey &&
         (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
       callbacks.pick(focusedCard.dataset.key);

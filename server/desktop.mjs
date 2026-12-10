@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { createReadStream, createWriteStream } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { copyFile, mkdtemp, open, readFile, realpath, rmdir, stat, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
@@ -102,6 +103,26 @@ function jsonItems(rows) {
   });
 }
 
+async function turnConfiguration(path, turn) {
+  if (!path || !Number.isSafeInteger(turn.offset) || turn.offset < 0) return {};
+  // Codex places turn_context near turn_started. Bound the read for old or unusual rollouts.
+  const stream = createReadStream(path, { start: turn.offset, end: turn.offset + 512 * 1024 });
+  try {
+    for await (const line of createInterface({ input: stream })) {
+      let item;
+      try { item = JSON.parse(line); } catch { continue; }
+      const entry = item.payload;
+      if (item.type === 'event_msg' && entry?.type === 'task_started' && entry.turn_id !== turn.id) break;
+      if (item.type === 'turn_context' && entry?.turn_id === turn.id) {
+        return { model: entry.model ?? null, reasoningEffort: entry.effort ?? entry.reasoning_effort ?? null };
+      }
+    }
+  } catch (error) {
+    if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+  } finally { stream.destroy(); }
+  return {};
+}
+
 function historySchema(db) {
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'thread_turns'").get() ||
       !db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'thread_items'").get()) {
@@ -135,7 +156,7 @@ async function desktopAssignments(file, home) {
 function readDesktopIndex(db, workspace, includeProjects, requestedProject, assignments) {
   const columns = db.prepare('PRAGMA table_info(threads)').all();
   const names = new Set(columns.map(({ name }) => name));
-  const extras = ['project_id', 'source', 'thread_source', 'attached_thread_parent_id', 'model']
+  const extras = ['project_id', 'source', 'thread_source', 'attached_thread_parent_id', 'model', 'reasoning_effort']
     .map((name) => names.has(name) ? name : 'NULL AS ' + name).join(', ');
   const fields = 'id, cwd, archived, name, title, first_user_message, updated_at, updated_at_ms, rollout_path, ' + extras;
   const order = ' ORDER BY updated_at_ms DESC, updated_at DESC';
@@ -260,7 +281,9 @@ export async function desktopProvider(root, store, options = {}) {
     if (valid.length && await fingerprint(historyFile)) {
       turns = await withDesktopSnapshot(historyFile, scratch, (db) => {
         historySchema(db);
+        const hasOffset = db.prepare('PRAGMA table_info(thread_turns)').all().some(({ name }) => name === 'rollout_byte_offset');
         const select = db.prepare(`SELECT t.turn_id, t.status, t.started_at, t.rollout_end_byte_offset, t.first_user_item_id,
+          ${hasOffset ? 't.rollout_byte_offset' : 'NULL'} AS rollout_offset,
           (SELECT item_json FROM thread_items WHERE thread_id=t.thread_id AND item_id=t.first_user_item_id AND length(item_json)<65536 LIMIT 1) AS question,
           (SELECT item_json FROM thread_items WHERE thread_id=t.thread_id AND item_id=t.final_agent_item_id AND length(item_json)<65536 LIMIT 1) AS answer,
           (SELECT count(*) FROM thread_items WHERE thread_id=t.thread_id AND turn_id=t.turn_id AND item_type IN ${toolTypes}) AS tools,
@@ -275,7 +298,8 @@ export async function desktopProvider(root, store, options = {}) {
           return {
             ...turn, origin: id, tools: Array(Math.min(row.tools, 1000)).fill(null), compacted: Boolean(row.compacted),
             hasUser: Boolean(row.first_user_item_id || row.users), supplements: Math.max(0, row.users - 1),
-            cutoff: row.rollout_end_byte_offset, canFork: Number.isSafeInteger(row.rollout_end_byte_offset) && row.rollout_end_byte_offset > 0
+            offset: row.rollout_offset, cutoff: row.rollout_end_byte_offset,
+            canFork: Number.isSafeInteger(row.rollout_end_byte_offset) && row.rollout_end_byte_offset > 0
           };
         })]));
       });
@@ -288,6 +312,7 @@ export async function desktopProvider(root, store, options = {}) {
       result.push({
         id: session.id, source: 'desktop', cwd: session.cwd, archived: Boolean(session.archived),
         model: session.model || null,
+        reasoningEffort: session.reasoning_effort || null,
         name: session.name || session.title || preview(session.first_user_message, 40) || '未命名会话',
         updated: session.updated_at_ms ?? session.updated_at * 1000,
         parent: (eligible ? rollout.parent : null) ?? session.attached_thread_parent_id,
@@ -339,7 +364,17 @@ export async function desktopProvider(root, store, options = {}) {
     return loading;
   };
   const lists = async () => {
-    const personal = await desktopList();
+    const personal = (await desktopList()).map((thread) => {
+      const active = writer?.active?.(thread.id);
+      const latest = thread.turns.at(-1);
+      return {
+        ...thread, status: active ? 'active' : thread.status,
+        turns: active?.answer && latest?.nativeIds?.includes(active.turnId) && latest.status === 'inProgress'
+          ? [...thread.turns.slice(0, -1), { ...latest, answer: active.answer, liveLength: active.answer.length }] : thread.turns,
+        activeTurnId: active?.turnId ?? (thread.status === 'active' ? latest?.nativeIds?.at(-1) ?? latest?.id : null),
+        canControl: Boolean(active || writer?.shared), canDelete: Boolean(writer)
+      };
+    });
     const detached = Object.keys(store.read().anchors);
     if (!detached.length) return personal;
     const isolated = await (await engine()).list();
@@ -357,6 +392,10 @@ export async function desktopProvider(root, store, options = {}) {
   return {
     mode: 'desktop',
     capabilities,
+    models() {
+      if (writer?.models) return writer.models(workspace);
+      return options.model ? engine().then((provider) => provider.models()) : [];
+    },
     settings() { return { syncMode, defaultModel: selectedModel, models: selectedModel ? [selectedModel] : [] }; },
     setSettings(value = {}) {
       syncMode = value.syncMode === 'browse' ? 'browse' : 'sync';
@@ -373,9 +412,9 @@ export async function desktopProvider(root, store, options = {}) {
     list: lists,
     async catalog() { await desktopList(); return projects; },
     async projectIdentity() { await desktopList(); return projectId ?? null; },
-    async createProject(name) {
+    async createProject(name, directory = workspace) {
       if (!capabilities.projectCreate) throw new Error('当前为只读模式，无法创建 Codex 项目');
-      return writer.project(workspace, name);
+      return writer.project(directory, name);
     },
     close: async () => { if (enginePromise) await (await enginePromise.catch(() => null))?.close(); },
     async detail(threadId, turnId) {
@@ -383,6 +422,11 @@ export async function desktopProvider(root, store, options = {}) {
       const thread = (await desktopList()).find((entry) => entry.id === threadId);
       const turn = thread?.turns.find((entry) => entry.id === turnId || entry.nativeIds?.includes(turnId));
       if (!turn) return undefined;
+      if (turn.status === 'inProgress') {
+        writer?.observe?.(thread.cwd, threadId, turn.nativeIds?.at(-1) ?? turn.id).catch(() => {});
+      }
+      const originThread = (await desktopList()).find((entry) => entry.id === (turn.origin ?? threadId));
+      const metadata = await turnConfiguration(originThread?.snapshot, turn);
       return withDesktopSnapshot(historyFile, scratch, (db) => {
         const origin = turn.origin ?? threadId;
         const ids = JSON.stringify(turn.nativeIds ?? [turnId]);
@@ -403,9 +447,15 @@ export async function desktopProvider(root, store, options = {}) {
           WHERE thread_id = ? AND turn_id IN (SELECT value FROM json_each(?)) AND item_type IN ${toolTypes}
             AND length(item_json) < 524288 ORDER BY rollout_ordinal LIMIT 51`).all(origin, ids);
         const items = jsonItems([...messages, ...tools.slice(0, 50)]);
+        const round = normalizeTurn({ id: turnId, status: turn.status, startedAt: turn.time / 1000, items }, false, thread.cwd);
+        const live = writer?.active?.(threadId);
+        if (live?.answer && turn.nativeIds?.includes(live.turnId) && turn.status === 'inProgress' && !round.answer) {
+          round.answer = live.answer;
+          round.messages.push({ role: 'assistant', text: live.answer });
+        }
         return {
-          ...normalizeTurn({ id: turnId, status: turn.status, startedAt: turn.time / 1000, items }, false, thread.cwd),
-          compacted: turn.compacted, more: tools.length > 50 || messages.length > 50
+          ...round,
+          ...metadata, compacted: turn.compacted, more: tools.length > 50 || messages.length > 50
         };
       });
     },
@@ -453,17 +503,22 @@ export async function desktopProvider(root, store, options = {}) {
       importing = operation.catch(() => {});
       return operation;
     },
-    async create(name, prompt, model) {
+    async create(name, prompt, model, effort) {
       if (!capabilities.create) throw new Error('当前为只读模式，无法创建会话');
       await desktopList();
-      return writer.create(workspace, projectId, name, prompt, model || selectedModel);
+      return writer.create(workspace, projectId, name, prompt, model || selectedModel, effort);
     },
-    async send(threadId, prompt, model) {
+    async send(threadId, prompt, model, effort) {
       if (!capabilities.send) throw new Error('当前为只读模式，无法发送消息');
-      if (isFork(threadId) || store.read().manager?.threadId === threadId) return (await engine()).send(threadId, prompt);
+      if (isFork(threadId) || store.read().manager?.threadId === threadId) return (await engine()).send(threadId, prompt, model, effort);
       const thread = await personalThread(threadId);
-      if (thread.archived || thread.status === 'active') throw new Error('请等待当前轮次结束，或先恢复已归档的会话');
-      return writer.send(thread.cwd, threadId, prompt, model || selectedModel);
+      if (thread.archived) throw new Error('请先恢复已归档的会话');
+      return writer.send(thread.cwd, threadId, prompt, model || thread.model || selectedModel, effort);
+    },
+    async control(action, threadId, turnId, prompt) {
+      if (isFork(threadId)) return (await engine()).control(action, threadId, turnId, prompt);
+      const thread = await personalThread(threadId);
+      return writer.control(thread.cwd, action, threadId, turnId, prompt);
     },
     async createManager() {
       return (await engine()).createManager();

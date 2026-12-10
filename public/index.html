@@ -35,7 +35,11 @@
       <button id="overview-tab" class="view-tab">项目总览</button>
     </nav>
     <div class="app-actions">
-      <span id="mode-badge" class="mode-badge"></span>
+      <button id="mode-badge" class="mode-badge" type="button" title="切换同步模式" popovertarget="sync-options"></button>
+      <div id="sync-options" class="sync-options" popover>
+        <button class="button" data-sync-mode="sync" type="button">同步模式</button>
+        <button class="button" data-sync-mode="browse" type="button">仅浏览</button>
+      </div>
       <button id="mobile-sessions" class="icon-button" title="项目会话" aria-label="项目会话" aria-expanded="false">☰</button>
       <button id="refresh" class="icon-button" title="刷新会话" aria-label="刷新会话">↻</button>
       <button id="new-chat" class="button primary"><span aria-hidden="true">＋</span> 新建会话</button>
@@ -48,8 +52,9 @@
       <button id="rail-settings" class="icon-button rail-settings" type="button" title="应用设置" aria-label="应用设置">⚙</button>
     </nav>
     <aside class="sidebar codex-projects" id="codex-projects" aria-label="Codex 工作区" hidden>
-      <div class="sidebar-head"><h1>Codex 工作区</h1></div>
+      <div class="sidebar-head catalog-heading"><h1>Codex 工作区</h1><button id="catalog-create" class="icon-button" type="button" aria-label="新建 Codex 项目" title="新建 Codex 项目" hidden>＋</button></div>
       <div class="thread-list" id="codex-project-list"></div>
+      <div class="pane-resize" role="separator" tabindex="0" aria-label="调整 Codex 工作区栏宽度" aria-orientation="vertical" data-pane="projects"></div>
     </aside>
     <aside class="sidebar" id="project-sessions" aria-label="项目会话">
       <div class="sidebar-head">
@@ -67,6 +72,7 @@
         <span id="thread-count"></span>
         <button id="open-settings" class="icon-button" type="button" title="应用设置" aria-label="应用设置">⚙</button>
       </div>
+      <div class="pane-resize" role="separator" tabindex="0" aria-label="调整项目会话栏宽度" aria-orientation="vertical" data-pane="sessions"></div>
     </aside>
     <section class="map-column" aria-label="会话画布">
       <div class="map-header">
@@ -109,6 +115,7 @@
       </div>
     </section>
     <aside class="inspector" id="inspector" aria-label="轮次详情"></aside>
+    <div class="pane-resize inspector-resize" role="separator" tabindex="0" aria-label="调整轮次详情栏宽度" aria-orientation="vertical" data-pane="inspector"></div>
   </main>
   <main id="overview-page" class="overview" hidden></main>
   <main id="settings-page" class="settings-page" hidden></main>

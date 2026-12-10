@@ -63,6 +63,9 @@ let lastDesktopSync;
 let desktopSyncError;
 let lastDesktopCheck = 0;
 let desktopRefreshing = false;
+let resizingPane = false;
+const paneElements = { projects: 'codex-projects', sessions: 'project-sessions', inspector: 'inspector' };
+const paneProperties = { projects: '--project-size', sessions: '--session-size', inspector: '--detail-size' };
 const lanes = new Map();
 let panes = { projects: false, sessions: true };
 const expandedProjects = new Set();
@@ -174,7 +177,7 @@ async function api(path, body, method = 'POST') {
     method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || '操作失败');
+  if (!response.ok) throw Object.assign(new Error(data.error || '操作失败'), { code: data.code });
   return data;
 }
 
@@ -188,6 +191,56 @@ function notify(message, error = false) {
 }
 
 function reportError(error) { notify(error.message, true); }
+
+const effortNames = { none: '无', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高', ultra: '超高' };
+let catalogRequest;
+
+function modelFields(model, effort, settings = false) {
+  return '<div class="model-fields" data-model-fields data-model="' + escape(model) + '" data-effort="' + escape(effort) + '">' +
+    '<label class="field">' + (settings ? '默认模型' : '模型') + '<select name="model" aria-describedby="model-status">' +
+    '<option value="">沿用 Codex 配置</option></select></label>' +
+    '<label class="field">思考强度<select name="effort"><option value="">使用模型默认值</option></select></label>' +
+    '<small class="muted" id="model-status" role="status"></small></div>';
+}
+
+function bindModelFields(root) {
+  const fields = root.querySelector('[data-model-fields]');
+  if (!fields) return;
+  const model = fields.querySelector('[name=model]');
+  const effort = fields.querySelector('[name=effort]');
+  const status = fields.querySelector('#model-status');
+  const preferred = fields.dataset.model;
+  const selectedEffort = fields.dataset.effort;
+  if (preferred) model.add(new Option(preferred + '（沿用）', preferred, true, true));
+  if (selectedEffort) effort.add(new Option(effortNames[selectedEffort] ?? selectedEffort, selectedEffort, true, true));
+  status.textContent = '正在读取 Codex 模型列表…';
+  catalogRequest ??= api('/models').then(({ models }) => models).catch((error) => { catalogRequest = undefined; throw error; });
+  catalogRequest.then((models) => {
+    if (!fields.isConnected) return;
+    const previous = model.value;
+    model.replaceChildren(new Option('沿用 Codex 配置', ''));
+    for (const entry of models) model.add(new Option(entry.label, entry.id));
+    if (previous && !models.some((entry) => entry.id === previous)) model.add(new Option(previous + '（历史配置）', previous));
+    model.value = previous;
+    const update = (value) => {
+      const chosen = models.find((entry) => entry.id === model.value) ?? (!model.value && models.find((entry) => entry.isDefault));
+      const available = chosen?.efforts ?? (value && model.value === previous ? [value] : []);
+      effort.replaceChildren(new Option('使用模型默认值', ''));
+      for (const item of available) effort.add(new Option(effortNames[item] ?? item, item));
+      effort.value = available.includes(value) ? value : '';
+    };
+    update(effort.value);
+    model.onchange = () => update(effort.value);
+    status.textContent = models.length ? '' : '当前来源沿用已有模型配置';
+  }).catch(() => { status.textContent = '暂时无法读取模型列表，可沿用已有配置。'; });
+}
+
+function nativeRequest(path, body, thread) {
+  return api(path, body).catch((error) => {
+    if (error.code === 'THREAD_BUSY' && thread?.desktopUrl) error.codexUrl = thread.desktopUrl;
+    throw error;
+  });
+}
 
 function allowedThreads() {
   return workspace.threads.filter((thread) => !thread.archived || $('show-archived').checked);
@@ -341,6 +394,64 @@ function selectNode(key, { center = false, preserveTab = false } = {}) {
   saveView();
 }
 
+function applyPaneWidths() {
+  const widths = workspace?.settings.sidebarWidths ?? {};
+  for (const [name, property] of Object.entries(paneProperties)) {
+    $('map-page').style.setProperty(property, widths[name] ? widths[name] + 'px' : '');
+  }
+}
+
+for (const handle of document.querySelectorAll('[data-pane]')) {
+  const name = handle.dataset.pane;
+  const pane = $(paneElements[name]);
+  const direction = name === 'inspector' ? -1 : 1;
+  let start;
+  let pending;
+  const resize = (width) => {
+    const limit = innerWidth * (name === 'inspector' ? (desktopWindow ? .30 : .45) : .25);
+    const size = Math.round(Math.min(560, Math.max(150, Math.min(limit, width))));
+    $('map-page').style.setProperty(paneProperties[name], size + 'px');
+    handle.setAttribute('aria-valuenow', String(size));
+    return size;
+  };
+  const save = async (size) => {
+    try {
+      const saved = await api('/settings', { widths: { [name]: size } }, 'PATCH');
+      workspace.settings.sidebarWidths = saved.sidebarWidths;
+    } catch (error) { applyPaneWidths(); reportError(error); }
+    finally { resizingPane = false; }
+  };
+  handle.setAttribute('aria-valuemin', '150');
+  handle.setAttribute('aria-valuemax', '560');
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || !workspace || resizingPane) return;
+    event.preventDefault();
+    handle.setPointerCapture(event.pointerId);
+    handle.classList.add('resizing');
+    resizingPane = true;
+    start = { x: event.clientX, width: pane.getBoundingClientRect().width };
+    pending = undefined;
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (start) pending = resize(start.width + (event.clientX - start.x) * direction);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    handle.addEventListener(type, () => {
+      if (!start) return;
+      start = undefined;
+      handle.classList.remove('resizing');
+      if (type === 'pointerup' && pending) save(pending);
+      else { resizingPane = false; applyPaneWidths(); }
+    });
+  }
+  handle.addEventListener('keydown', (event) => {
+    if (!workspace || resizingPane || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    resizingPane = true;
+    save(resize(pane.getBoundingClientRect().width + direction * (event.key === 'ArrowRight' ? 16 : -16)));
+  });
+}
+
 function setDetails(open) {
   details = open;
   $('map-page').classList.toggle('details-closed', !open);
@@ -366,7 +477,7 @@ function detailState() {
   const { thread, turn } = node;
   return JSON.stringify([
     node.key, turn, thread.name, thread.anchor, thread.archived, thread.canFork, thread.canSend, thread.canArchive,
-    thread.canSend ? thread.status : null, thread.desktopUrl,
+    thread.status, thread.canControl, thread.canDelete, thread.activeTurnId, thread.desktopUrl,
     detailTab === 'context' ? [thread.cwd, thread.context, thread.focus] : canQuote()
   ]);
 }
@@ -394,7 +505,7 @@ function renderDetail() {
   const inherited = thread.anchor
     ? ' · 继承 ' + thread.inheritedCount + ' 轮'
     : (thread.parent ? ' · 分叉轮次未知' : '');
-  const canFork = turn?.status === 'completed' && turn.canFork && !thread.archived && thread.canFork && thread.status !== 'active';
+  const canFork = turn?.status === 'completed' && turn.canFork && !thread.archived && thread.canFork;
   const canSend = !thread.archived && thread.canSend;
   const desktop = thread.desktopUrl && /^codex:\/\/threads\/[0-9a-f-]+$/i.test(thread.desktopUrl);
   root.innerHTML =
@@ -404,20 +515,26 @@ function renderDetail() {
     '<button class="icon-button" data-action="close" aria-label="关闭详情">×</button></div>' +
     '<h2>' + escape(headline) + '</h2><p>' + escape(thread.name + inherited) +
     (turn?.time ? ' · ' + escape(formatDate(turn.time)) : '') + '</p></div>' +
+    '<p id="turn-configuration" class="turn-configuration" hidden></p>' +
     '<div class="detail-tabbar">' + componentButton('response', '对话') +
     componentButton('tools', '工具' + (turn?.tools ? ' ' + turn.tools : '')) +
     componentButton('context', '分支上下文') + '</div>' +
     '<div id="detail-body" class="detail-body"></div>' +
     '<div class="detail-footer">' +
     (canFork ? '<button class="button primary" data-action="fork">↳ 从这里分支</button>' : '') +
-    (thread.status === 'active' && desktop ? '<a class="button" href="' + escape(thread.desktopUrl) + '">在 Codex 中打开</a>' :
-      canSend ? (thread.status === 'active' ? '<button class="button" disabled>当前轮次进行中</button>' :
-        '<button class="button" data-action="send">继续会话</button>') : '') +
-    (desktop && thread.status !== 'active' ? '<a class="button" href="' + escape(thread.desktopUrl) + '">在 Codex 打开 ↗</a>' : '') +
+    (canSend ? '<button class="button" data-action="send">' + (thread.status === 'active' && thread.canControl ? '补充消息' : '继续会话') + '</button>' : '') +
+    (desktop ? '<a class="button" href="' + escape(thread.desktopUrl) + '">在 Codex 打开 ↗</a>' : '') +
+    (thread.canControl && thread.activeTurnId ? '<button class="button" data-action="interrupt">停止生成</button>' : '') +
+    (thread.canDelete ? '<button class="button danger" data-action="delete">删除会话</button>' : '') +
     (thread.source === 'isolated' ? '<button class="button" data-action="resume-command">复制 Codex 恢复命令</button>' : '') +
     (thread.canArchive ? '<button class="button" data-action="archive">' + menu + '</button>' : '') +
     '</div>';
   updateRoundActions(node);
+  if (turn && detailTab === 'context') {
+    api('/turn?' + new URLSearchParams({ thread: thread.id, turn: turn.id })).then((body) => {
+      if (stamp === detailEpoch) renderTurnConfiguration(body);
+    }).catch(() => {});
+  }
   if (detailTab === 'context') {
     renderContext(node);
     return;
@@ -442,6 +559,7 @@ function renderDetail() {
 }
 
 function fillDetail(body, node) {
+  renderTurnConfiguration(body);
   const warning = body.more ? '<p class="muted small">' + (node.thread.source === 'desktop'
     ? '还有更多记录，可在 Codex 中查看原会话。' : '已显示前 50 个条目。') + '</p>' : '';
   if (detailTab === 'tools') {
@@ -485,6 +603,15 @@ function fillDetail(body, node) {
   updateRoundActions(node);
 }
 
+function renderTurnConfiguration(body) {
+  const label = $('turn-configuration');
+  const config = [body.model, body.reasoningEffort && '思考 ' + (effortNames[body.reasoningEffort] ?? body.reasoningEffort)].filter(Boolean);
+  if (label && config.length) {
+    label.textContent = config.join(' · ');
+    label.hidden = false;
+  }
+}
+
 function renderContext(node) {
   const { thread } = node;
   const anchor = thread.anchor ? '<button class="source-link" data-action="anchor">查看分叉点 · 继承 ' +
@@ -525,8 +652,15 @@ function modal(title, content, label, action) {
       await action(new FormData(form));
       dialog.close();
     } catch (error) {
-      status.innerHTML = escape(error.message) + (error.codexUrl && /^codex:\/\/(?:threads\/|threads\/new\?)/i.test(error.codexUrl)
-        ? ' <a class="source-link" href="' + escape(error.codexUrl) + '">在 Codex 中打开</a>' : '');
+      status.textContent = error.message;
+      if (/^codex:\/\/threads\/[0-9a-f-]+$/i.test(error.codexUrl ?? '')) {
+        const link = document.createElement('a');
+        link.className = 'source-link';
+        link.href = error.codexUrl;
+        link.textContent = '在 Codex 中打开';
+        const parts = error.message.split(link.textContent);
+        status.replaceChildren(parts[0] + (parts.length === 1 ? '请' : ''), link, parts.length > 1 ? parts.slice(1).join(link.textContent) : '。');
+      }
       status.hidden = false;
       submit.disabled = false;
     }
@@ -538,6 +672,7 @@ function modal(title, content, label, action) {
     }
   };
   dialog.showModal();
+  bindModelFields(form);
   const input = form.querySelector('[data-initial-focus]') ?? form.querySelector('input, textarea, select');
   input?.focus({ preventScroll: true });
   desktopWindow?.focusEditor().then(() => {
@@ -566,27 +701,24 @@ async function showResult(id, message, turnId) {
 function openNew(prompt = '') {
   if (!workspace?.capabilities.create) return;
   const native = workspace.capabilities.nativeWrites;
-  const previousModel = workspace.threads.find((thread) => thread.id === selectedThread)?.model || workspace.settings?.defaultModel || '';
+  const previous = workspace.threads.find((thread) => thread.id === selectedThread);
+  const previousModel = previous?.model || workspace.settings.defaultModel;
   const content = '<label class="field">会话名称<input name="name" maxlength="80" placeholder="例如：会话地图接口验证"></label>' +
-    (workspace.settings ? '<label class="field">模型<input name="model" maxlength="120" value="' + escape(previousModel) + '" placeholder="留空表示使用 Codex 配置"></label>' : '') +
+    (workspace.mode !== 'demo' ? modelFields(previousModel, previous?.reasoningEffort || workspace.settings.reasoningEffort) : '') +
     (workspace.capabilities.send
       ? '<label class="field">首条消息<textarea name="prompt" maxlength="14000" data-initial-focus' + (native ? ' required' : '') + '>' +
         escape(prompt) + '</textarea></label>' +
         (native ? '<p class="muted small">会话会保存到 Codex 的当前工作区。地图发起的轮次使用只读文件权限。</p>' : '')
       : '<p>当前模式可以创建隔离会话。聊天功能需要为隔离环境配置模型。</p>');
   modal(prompt ? '带交接稿开新会话' : '新建会话', content, '创建', async (data) => {
-    const result = await api('/create', { name: data.get('name'), prompt: data.get('prompt'), model: data.get('model') });
+    const result = await api('/create', { name: data.get('name'), prompt: data.get('prompt'), model: data.get('model'), effort: data.get('effort') });
     await showResult(result.id, '已创建会话', result.turnId);
     if (native) scheduleActiveRefresh();
   });
 }
 
 function openSend(node, text = '', quote = false) {
-  if (node.thread.status === 'active') {
-    modal('会话正在由 Codex 使用', '<p>这条会话当前仍在 Codex 中运行，Synapse 暂时不能继续发送。</p>' +
-      (node.thread.desktopUrl ? '<p><a class="button primary" href="' + escape(node.thread.desktopUrl) + '">在 Codex 中打开</a></p>' : ''), '关闭', async () => {});
-    return;
-  }
+  const supplement = !quote && node.thread.canControl && node.thread.activeTurnId;
   const targets = workspace.threads.filter((thread) => thread.canSend && !thread.archived && thread.status !== 'active');
   const context = quote ? '<label class="field">发送到<select name="target">' +
     targets.map((thread) => '<option value="' + escape(thread.id) + '" ' + (thread.id === node.thread.id ? 'selected' : '') +
@@ -596,17 +728,15 @@ function openSend(node, text = '', quote = false) {
     .map((item, i) => '<button class="button subtle" type="button" data-shortcut="' + i + '">' + escape(item) + '</button>').join('') +
       '</div>' : '';
   const previousModel = node.thread.model || workspace.settings?.defaultModel || '';
-  modal(quote ? '引用到会话' : '继续当前会话', context +
-    (workspace.settings ? '<label class="field">模型<input name="model" maxlength="120" value="' + escape(previousModel) + '" placeholder="留空表示使用默认模型"></label>' : '') +
-    '<label class="field">消息<textarea name="prompt" required maxlength="14000">' +
+  modal(quote ? '引用到会话' : supplement ? '补充消息' : '继续当前会话', context +
+    (!supplement && workspace.mode !== 'demo' ? modelFields(previousModel, node.thread.reasoningEffort || workspace.settings.reasoningEffort) : '') +
+    '<label class="field">消息<textarea data-initial-focus name="prompt" required maxlength="14000">' +
     escape(text) + '</textarea></label>' + shortcuts, '发送', async (data) => {
-    let result;
-    try {
-      result = await api('/send', { threadId: quote ? data.get('target') : node.thread.id, prompt: data.get('prompt'), model: data.get('model') });
-    } catch (error) {
-      if (/正在由 Codex 使用|active writer|thread\.store conflict/i.test(error.message) && node.thread.desktopUrl) error.codexUrl = node.thread.desktopUrl;
-      throw error;
-    }
+    const target = quote ? workspace.threads.find((thread) => thread.id === data.get('target')) : node.thread;
+    const result = await nativeRequest(supplement ? '/steer' : '/send', {
+      threadId: target.id, turnId: supplement || undefined, prompt: data.get('prompt'),
+      model: quote ? target.model : data.get('model'), effort: quote ? target.reasoningEffort : data.get('effort')
+    }, target);
     await showResult(result.id, '消息已发送', result.turnId);
     if (workspace.mode !== 'demo') scheduleActiveRefresh();
   });
@@ -622,7 +752,7 @@ function openSend(node, text = '', quote = false) {
 
 function openFork(node) {
   const { thread, turn } = node;
-  if (!turn || !thread.canFork || thread.status === 'active' || turn.status !== 'completed') return;
+  if (!turn || !thread.canFork || thread.archived || !turn.canFork || turn.status !== 'completed') return;
   const fromDesktop = thread.source === 'desktop';
   modal('从第 ' + turn.number + ' 轮创建分支',
     '<p>继承「' + escape(thread.name) + '」到这一轮的历史。工作目录为 ' +
@@ -631,12 +761,7 @@ function openFork(node) {
       ? '<p>Codex 会保存新分支，两端可以查看同一份会话。</p>'
       : '<p>截至此轮的来源副本和新会话都保存在 Synapse 的隔离区。隔离区使用本项目作为运行目录。</p>') : ''),
     '创建分支', async () => {
-      let result;
-      try { result = await api('/fork', { threadId: thread.id, turnId: turn.id }); }
-      catch (error) {
-        if (/正在由 Codex 使用|active writer|thread\.store conflict/i.test(error.message) && thread.desktopUrl) error.codexUrl = thread.desktopUrl;
-        throw error;
-      }
+      const result = await nativeRequest('/fork', { threadId: thread.id, turnId: turn.id }, thread);
       await showResult(result.id, '已创建分支');
     });
 }
@@ -650,11 +775,13 @@ function closeCardMenu() {
 function openCardMenu(node, x, y) {
   const menu = $('card-context-menu');
   const meta = node.turn?.cardMeta ?? node.thread.cardMeta ?? {};
-  const canContinue = node.thread.canSend && !node.thread.archived && node.thread.status !== 'active';
-  const canFork = node.turn?.canFork && node.thread.canFork && !node.thread.archived && node.thread.status !== 'active' && node.turn.status === 'completed';
+  const canContinue = node.thread.canSend && !node.thread.archived;
+  const canFork = node.turn?.canFork && node.thread.canFork && !node.thread.archived && node.turn.status === 'completed';
   menu.innerHTML = [
-    canContinue && '<button type="button" data-card-menu="continue">继续会话</button>',
+    canContinue && '<button type="button" data-card-menu="continue">' + (node.thread.activeTurnId && node.thread.canControl ? '补充消息' : '继续会话') + '</button>',
     canFork && '<button type="button" data-card-menu="fork">从这里分支</button>',
+    node.thread.canControl && node.thread.activeTurnId && '<button type="button" data-card-menu="interrupt">停止生成</button>',
+    node.thread.canDelete && '<button type="button" data-card-menu="delete">删除会话</button>',
     '<button type="button" data-card-menu="star">' + (meta.starred ? '取消标星' : '标星卡片') + '</button>',
     '<button type="button" data-card-menu="color">设置背景色</button>',
     '<button type="button" data-card-menu="open">打开详情</button>'
@@ -669,6 +796,39 @@ function openSettings() {
   showView('settings');
 }
 
+function openCreateProject() {
+  if (!workspace.capabilities.projectCreate) return;
+  let directory = workspace.workspacePath;
+  modal('新建 Codex 项目',
+    '<label class="field">项目名称<input name="name" required maxlength="100"></label>' +
+    '<div class="field">项目文件夹<p id="project-folder" data-selectable>' + escape(directory) + '</p>' +
+    (desktopWindow ? '<button id="choose-project-folder" type="button" class="button">选择文件夹</button>' : '') + '</div>',
+    '创建项目', async (data) => {
+      const created = await api('/project/create', { name: data.get('name'), directory });
+      expandedProjects.add(created.id);
+      try { await refresh(); }
+      catch (error) { notify('项目已创建。刷新列表时遇到问题：' + error.message, true); return; }
+      if (desktopWindow && workspace.desktopProjects?.some((project) => project.id === created.id)) {
+        try {
+          if (!panes.projects) {
+            panes.projects = true;
+            applyPanes();
+            await desktopWindow.setPanes(panes);
+          }
+          if (await desktopWindow.openProject(directory, created.id)) return;
+        } catch (error) { notify('项目已创建。打开时遇到问题：' + error.message, true); return; }
+      }
+      notify('已创建 Codex 项目');
+    });
+  const choose = $('choose-project-folder');
+  if (choose) choose.onclick = async () => {
+    try {
+      const selected = await desktopWindow.chooseProjectFolder();
+      if (selected) $('project-folder').textContent = directory = selected;
+    } catch (error) { reportError(error); }
+  };
+}
+
 function renderSettings() {
   if (!workspace) return;
   const settings = workspace.settings ?? { syncMode: 'sync', defaultModel: '' };
@@ -680,42 +840,46 @@ function renderSettings() {
     '<section class="settings-panel"><h2>同步与权限</h2><p>同步模式决定地图是否向 Codex 写入新会话、消息、分支和归档操作。</p>' +
     '<label class="field">工作模式<select id="settings-sync"><option value="sync" ' + (settings.syncMode === 'sync' ? 'selected' : '') + '>同步模式</option><option value="browse" ' + (settings.syncMode === 'browse' ? 'selected' : '') + '>仅浏览</option></select></label>' +
     '<div class="settings-status"><i class="dot ' + (settings.syncMode === 'browse' ? '' : 'legend-branch') + '"></i><strong>' + (settings.syncMode === 'browse' ? '当前不会写入 Codex' : '当前允许同步写入') + '</strong></div></section>' +
-    '<section class="settings-panel"><h2>模型</h2><p>新建会话和继续会话默认使用这里的模型。留空时沿用 Codex 配置。</p>' +
-    '<label class="field">默认模型<input id="settings-model" maxlength="120" value="' + escape(settings.defaultModel || '') + '" placeholder="例如 gpt-5"></label>' +
-    '<button class="button primary" id="save-settings">保存设置</button></section>' +
+    '<section class="settings-panel"><h2>模型</h2><p>新建会话优先沿用当前选中的会话配置，其次使用这里的默认值。</p>' +
+    modelFields(settings.defaultModel, settings.reasoningEffort, true) + '</section>' +
     '<section class="settings-panel"><h2>地图显示</h2><label class="check"><input id="settings-snap" type="checkbox"' + (map.snap ? ' checked' : '') + '> 拖动卡片时吸附到网格</label><label class="check"><input id="settings-colors" type="checkbox"' + (map.differentiate ? ' checked' : '') + '> 区分会话和轮次颜色</label><label class="field">卡片拖动方式<select id="settings-drag-mode"><option value="grip" ' + (map.cardDragMode === 'grip' ? 'selected' : '') + '>仅拖动右上角六个点</option><option value="card" ' + (map.cardDragMode === 'card' ? 'selected' : '') + '>按住卡片左键拖动</option></select></label>' +
     '<div class="map-color-list">' + Object.entries(colorOptions).map(([key, option]) => '<label><input type="color" data-settings-color="' + key + '" value="' + map.colors[key] + '"> ' + option.label + '</label>').join('') + '</div></section>' +
-    '<section class="settings-panel"><h2>快捷键和快捷追问</h2><p>画布快捷键包含 F 定位、Ctrl+Z 撤销、Ctrl+Shift+Z 或 Ctrl+Y 重做。快捷追问词每行一条。</p><label class="field">快捷追问词<textarea id="settings-shortcuts" maxlength="650">' + escape(workspace.shortcuts.join('\n')) + '</textarea></label><button class="button" id="save-display-settings">保存显示设置</button></section>' +
+    '<section class="settings-panel"><h2>快捷键和快捷追问</h2><p>画布快捷键包含 F 定位、Ctrl+Z 撤销、Ctrl+Shift+Z 或 Ctrl+Y 重做。快捷追问词每行一条。</p><label class="field">快捷追问词<textarea id="settings-shortcuts" maxlength="650">' + escape(workspace.shortcuts.join('\n')) + '</textarea></label></section>' +
+    '<div class="settings-save"><button class="button primary" id="save-settings">保存设置</button></div>' +
+    (desktopWindow ? '<section class="settings-panel"><h2>桌面窗口</h2><div class="field-inline"><button type="button" class="button" id="settings-pin">切换窗口置顶</button><button type="button" class="button" id="settings-data">打开数据文件夹</button></div><label class="field">会话来源<select id="settings-source"><option value="desktop">本机 Codex 会话</option><option value="isolated">项目隔离会话</option><option value="demo">演示地图</option></select></label><button type="button" class="button" id="settings-workspace">切换工作目录</button></section>' : '') +
     '<section class="settings-panel wide"><h2>Codex 项目</h2><p>在当前 Codex 工作区创建项目。项目创建后可以从左侧 Codex 工作区列表切换。</p>' +
-    (canCreateProject ? '<div class="project-create"><label class="field">项目名称<input id="new-project-name" maxlength="100" placeholder="例如：实验记录"></label><button class="button primary" id="create-project">创建项目</button></div>' : '<div class="settings-status">当前会话源不允许通过 Synapse 创建 Codex 项目。请切换到同步模式并连接本机 Codex。</div>') +
-    '<p class="muted small">在 Codex 中创建项目的步骤是打开工作区菜单，选择新建项目，设置名称和工作目录，然后回到这里刷新项目列表。</p></section></div>';
+    (canCreateProject ? '<button class="button" id="create-project">创建项目</button>' : '<div class="settings-status">在本机 Codex 同步模式中可创建项目。</div>') +
+    '<p class="muted small">也可从 Codex 桌面侧栏的项目入口添加项目，选择本机文件夹，再回到地图刷新工作区。仅在 ChatGPT 网页账户内创建的项目没有本机 Codex 工作目录。</p></section></div>';
+  const page = $('settings-page');
+  bindModelFields(page);
   $('settings-back').onclick = () => showView('map');
-  $('save-settings').onclick = async () => {
-    try {
-      workspace.settings = await api('/settings', { syncMode: $('settings-sync').value, defaultModel: $('settings-model').value }, 'PATCH');
-      await refresh();
-      renderSettings();
-      notify('已保存应用设置');
-    } catch (error) { reportError(error); }
-  };
-  $('save-display-settings').onclick = async () => {
-    try {
-      workspace.mapSettings = await api('/map-settings', { snap: $('settings-snap').checked, differentiate: $('settings-colors').checked, cardDragMode: $('settings-drag-mode').value, colors: Object.fromEntries(Object.keys(colorOptions).map((key) => [key, $("settings-page").querySelector('[data-settings-color="' + key + '"]').value])) }, 'PATCH');
-      graphControl.setSettings(workspace.mapSettings);
-      workspace.shortcuts = await api('/shortcuts', { values: $('settings-shortcuts').value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean) }, 'PATCH');
-      notify('已保存显示设置');
-    } catch (error) { reportError(error); }
-  };
-  $('create-project')?.addEventListener('click', async (event) => {
+  $('save-settings').onclick = async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
     try {
-      await api('/project/create', { name: $('new-project-name').value });
+      await api('/settings', {
+        syncMode: $('settings-sync').value,
+        defaultModel: page.querySelector('[name=model]').value,
+        reasoningEffort: page.querySelector('[name=effort]').value,
+        map: {
+          snap: $('settings-snap').checked, differentiate: $('settings-colors').checked, cardDragMode: $('settings-drag-mode').value,
+          colors: Object.fromEntries([...page.querySelectorAll('[data-settings-color]')].map((input) => [input.dataset.settingsColor, input.value]))
+        },
+        shortcuts: $('settings-shortcuts').value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean)
+      }, 'PATCH');
       await refresh();
-      renderSettings();
-      notify('已创建 Codex 项目');
-    } catch (error) { button.disabled = false; reportError(error); }
-  });
+      notify('已保存应用设置');
+    } catch (error) { reportError(error); }
+    finally { button.disabled = false; }
+  };
+  $('create-project')?.addEventListener('click', openCreateProject);
+  if (desktopWindow) {
+    $('settings-pin').onclick = () => desktopWindow.keepOnTop().then((pinned) => notify(pinned ? '窗口已置顶' : '已取消置顶')).catch(reportError);
+    $('settings-data').onclick = () => desktopWindow.showData().catch(reportError);
+    $('settings-workspace').onclick = () => desktopWindow.chooseWorkspace().catch(reportError);
+    $('settings-source').value = workspace.mode;
+    $('settings-source').onchange = (event) => desktopWindow.switchMode(event.target.value).catch(reportError);
+  }
 }
 
 function scheduleActiveRefresh() {
@@ -732,7 +896,24 @@ function scheduleActiveRefresh() {
         signature !== workspace.threads.map((thread) => [thread.id, thread.updated, thread.status, thread.totalTurns]).join('|')) {
       scheduleActiveRefresh();
     }
-  }, 1800);
+  }, 900);
+}
+
+function controlConversation(action, thread) {
+  if (action === 'interrupt') {
+    modal('停止生成', '<p>停止「' + escape(thread.name) + '」当前轮次。之后可继续发送消息。</p>', '停止生成', async () => {
+      await nativeRequest('/interrupt', { threadId: thread.id, turnId: thread.activeTurnId }, thread);
+      scheduleActiveRefresh();
+      notify('已请求停止生成');
+    });
+  }
+  if (action === 'delete') {
+    modal('永久删除会话', '<p>「' + escape(thread.name) + '」及其会话记录将从当前会话来源删除。此操作无法撤销。</p>', '永久删除', async () => {
+      await nativeRequest('/delete', { threadId: thread.id }, thread);
+      try { await refresh(); notify('已删除会话'); }
+      catch (error) { notify('会话已删除，刷新失败：' + error.message, true); }
+    });
+  }
 }
 
 $('inspector').addEventListener('mousedown', (event) => {
@@ -763,6 +944,7 @@ $('inspector').addEventListener('click', (event) => {
     if (latest?.turn) openSource({ threadId: thread.id, turnId: latest.turn.id });
   }
   if (action === 'send') openSend(node);
+  if (action === 'delete' || action === 'interrupt') controlConversation(action, thread);
   if (action === 'resume-command') {
     navigator.clipboard.writeText('node server/codex-local.mjs resume ' + thread.id)
       .then(() => notify('已复制命令，请在项目目录中运行')).catch(reportError);
@@ -791,11 +973,7 @@ $('inspector').addEventListener('click', (event) => {
   if (action === 'archive') {
     modal(thread.archived ? '恢复会话' : '归档会话',
       '<p>' + escape(thread.name) + '</p>', thread.archived ? '恢复' : '归档', async () => {
-        try { await api('/archive', { threadId: thread.id, archived: !thread.archived }); }
-        catch (error) {
-          if (/正在由 Codex 使用|active writer|thread\.store conflict/i.test(error.message) && thread.desktopUrl) error.codexUrl = thread.desktopUrl;
-          throw error;
-        }
+        await nativeRequest('/archive', { threadId: thread.id, archived: !thread.archived }, thread);
         await refresh();
         notify(thread.archived ? '已恢复会话' : '已归档会话');
       });
@@ -1106,13 +1284,17 @@ async function refresh({ quiet = false } = {}) {
   const firstLoad = workspace == null;
   const previousDetail = quiet ? detailState() : null;
   workspace = response;
+  if (!resizingPane) applyPaneWidths();
+  $('catalog-create').hidden = !workspace.capabilities.projectCreate;
+  updateSyncMenu();
   graphControl.setSettings(workspace.mapSettings);
   if (firstLoad && workspace.desktopProjects) {
     const activeProject = workspace.desktopProjects.find(currentProject);
     if (activeProject) expandedProjects.add(catalogKey(activeProject));
   }
   const badge = $('mode-badge');
-  badge.textContent = { demo: '演示模式', isolated: '项目隔离模式', desktop: '桌面只读' }[workspace.mode];
+  badge.textContent = workspace.settings.syncMode === 'browse' ? '仅浏览' :
+    { demo: '演示模式', isolated: '项目隔离模式', desktop: '桌面只读' }[workspace.mode];
   badge.title = 'Codex Synapse v' + workspace.version;
   if (workspace.mode === 'desktop') updateDesktopBadge();
   const projectLabel = $('project-label');
@@ -1163,7 +1345,7 @@ async function refresh({ quiet = false } = {}) {
     if (requestedThread && forThread(requestedThread)) selectNode(forThread(requestedThread), { center: true });
   }
   if (view === 'overview') renderOverview();
-  if (view === 'settings') renderSettings();
+  if (view === 'settings' && !quiet) renderSettings();
 }
 
 $('threads').onclick = (event) => {
@@ -1199,6 +1381,21 @@ $('map-tab').onclick = () => showView('map');
 $('overview-tab').onclick = () => showView('overview');
 $('open-settings').onclick = openSettings;
 $('rail-settings').onclick = openSettings;
+$('catalog-create').onclick = openCreateProject;
+function updateSyncMenu() {
+  for (const button of $('sync-options').querySelectorAll('[data-sync-mode]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.syncMode === workspace.settings.syncMode));
+  }
+}
+$('sync-options').onclick = async (event) => {
+  const button = event.target.closest('[data-sync-mode]');
+  if (!button || !workspace) return;
+  try {
+    await api('/settings', { syncMode: button.dataset.syncMode }, 'PATCH');
+    $('sync-options').hidePopover();
+    await refresh();
+  } catch (error) { reportError(error); }
+};
 $('refresh').onclick = () => refresh().then(() => notify('已刷新会话')).catch(reportError);
 $('new-chat').onclick = () => openNew();
 $('toggle-details').onclick = () => { if (workspace) { setDetails(!details); if (details) renderDetail(); } };
@@ -1265,6 +1462,7 @@ document.addEventListener('click', (event) => {
   const action = item.dataset.cardMenu;
   if (action === 'continue') openSend(node);
   if (action === 'fork') openFork(node);
+  if (action === 'interrupt' || action === 'delete') controlConversation(action, node.thread);
   if (action === 'open') { selectNode(node.key, { center: true }); graphControl.readable(node.key); }
   if (action === 'star') {
     const meta = node.turn?.cardMeta ?? node.thread.cardMeta ?? {};
@@ -1395,7 +1593,7 @@ refresh().catch(reportError);
 function canApplyRefresh() {
   const active = document.activeElement;
   const selection = window.getSelection();
-  return !$('dialog').open && !graphControl.isDragging() && !changingLayout &&
+  return !$('dialog').open && !graphControl.isDragging() && !changingLayout && !resizingPane &&
     (active === $('search') || !active?.matches('input:not([type=checkbox]), textarea, select, [contenteditable=true]')) &&
     !($('decision-text')?.value && view === 'overview') &&
     (selection?.isCollapsed !== false || !$('inspector').contains(selection.anchorNode));
@@ -1403,7 +1601,8 @@ function canApplyRefresh() {
 
 function updateDesktopBadge() {
   const badge = $('mode-badge');
-  badge.textContent = desktopSyncError ? '桌面同步待重试' : (workspace.capabilities.nativeWrites ? 'Codex 同步' : '桌面只读');
+  badge.textContent = desktopSyncError ? '桌面同步待重试' : workspace.settings.syncMode === 'browse' ? '仅浏览' :
+    (workspace.capabilities.nativeWrites ? 'Codex 同步' : '桌面只读');
   badge.classList.toggle('sync-error', Boolean(desktopSyncError));
   badge.title = (desktopSyncError ? desktopSyncError + '\n' : '') +
     (lastDesktopSync ? '上次读取 Codex 记录 ' + new Date(lastDesktopSync).toLocaleTimeString('zh-CN') + '\n' : '') +
@@ -1421,6 +1620,6 @@ async function refreshDesktop() {
     desktopRefreshing = false;
   }
 }
-setInterval(refreshDesktop, 4000);
+setInterval(refreshDesktop, 1000);
 window.addEventListener('focus', refreshDesktop);
 document.addEventListener('visibilitychange', refreshDesktop);

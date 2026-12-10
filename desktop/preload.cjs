@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('synapseDesktop', {
   status: () => ipcRenderer.invoke('synapse:status'),
   chooseWorkspace: () => ipcRenderer.invoke('synapse:choose'),
+  chooseProjectFolder: () => ipcRenderer.invoke('synapse:project-folder'),
   recentWorkspace: (workspace) => ipcRenderer.invoke('synapse:recent', workspace),
   openProject: (workspace, id, thread) => ipcRenderer.invoke('synapse:project', workspace, id, thread),
   showAttachment: (thread, turn, message, file) => ipcRenderer.invoke('synapse:attachment', thread, turn, message, file),

@@ -2,6 +2,8 @@
 
 **English | [简体中文](./README.zh-CN.md)**
 
+**Current version: v0.11.0** · [Changelog](./CHANGELOG.md)
+
 Codex Synapse is a local conversation map for OpenAI Codex. It shows where a line of work started, which turns are shared by multiple branches, and what each branch decided. It is useful for long investigations, alternative implementations, and handing a project over to another session.
 
 ![Codex Synapse demo showing the project session list, branch map, and turn details](./docs/assets/conversation-map.png)
@@ -24,6 +26,9 @@ Codex Synapse is a local conversation map for OpenAI Codex. It shows where a lin
 - Search, pan, zoom, fold descendants, and focus on one conversation. Branch edges use the stored fork point when available.
 - Inspect turns and tool output, quote part of a reply, and organize project notes, decisions, and handoff drafts.
 - In the Windows app, browse the Codex workspace catalog and the current project's sessions in independently collapsible panes. Open a native session in Codex, or use the app to create, continue, and fork supported sessions.
+- Resize the workspace, session, and turn-detail panes. Hover over a card to continue or branch, and choose whether to move cards by their handles or their bodies.
+- Use the settings page or the top-bar status menu to switch between sync and browse-only modes. Select a model and its supported reasoning effort, then inspect the recorded settings for a turn in its details.
+- Create native Codex projects from Synapse. When the connected App Server controls a running turn, send a follow-up or stop generation. Supported native sessions can also be deleted after confirmation.
 - Use the browser to inspect saved desktop history or choose an isolated App Server for a separate set of sessions.
 
 | Mode | Where it runs | Session behavior |
@@ -78,7 +83,7 @@ npm run test:browser
 
 The browser test uses installed Chromium, Chrome, or Edge. Set `SYNAPSE_BROWSER` to its executable path if needed. It covers navigation, branching, cross-pane drag behavior, and a synthetic history with 825 turns. Tests for Codex App Server use project-local stores and a loopback model fixture. They skip when a compatible Codex CLI is unavailable. On Windows, run `npm run test:windows` after building the app to verify the packaged interface.
 
-Synapse serves the interface on `127.0.0.1`. Desktop compatibility depends on the local Codex database schema and App Server protocol. The map refreshes saved history periodically. Codex can retain ownership of a running thread, in which case continue it directly in Codex. The portable Windows executable is unsigned. See the [roadmap](./docs/roadmap.md) for planned work and [contribution guide](./CONTRIBUTING.md) for development checks.
+Synapse serves the interface on `127.0.0.1`. Desktop compatibility depends on the local Codex database schema and App Server protocol. The map refreshes saved history using native session and turn IDs. Live control of the same turn from both apps requires a shared App Server connection. When a separate Codex process holds the write lock, use **在 Codex 中打开** to continue there. The portable Windows executable is unsigned. See the [roadmap](./docs/roadmap.md) and [contribution guide](./CONTRIBUTING.md).
 
 ## License
 

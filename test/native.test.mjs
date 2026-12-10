@@ -14,6 +14,7 @@ import { removeFixture } from './scratch.mjs';
 function fixtureModel() {
   const received = [];
   const visits = [];
+  let holdNext = false;
   const server = createServer(async (request, response) => {
     visits.push(request.method + ' ' + request.url);
     if (request.method !== 'POST' || !request.url.startsWith('/v1/responses')) {
@@ -25,6 +26,12 @@ function fixtureModel() {
     const prompt = JSON.parse(Buffer.concat(chunks).toString());
     received.push(prompt);
     const number = received.length;
+    if (holdNext) {
+      holdNext = false;
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.flushHeaders();
+      return;
+    }
     const message = {
       id: 'msg_fixture_' + number, type: 'message', role: 'assistant', status: 'completed',
       content: [{ type: 'output_text', text: '本地模型夹具回复 ' + number, annotations: [] }]
@@ -49,7 +56,7 @@ function fixtureModel() {
     visits.push('UPGRADE ' + request.url);
     socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
   });
-  return { server, received, visits };
+  return { server, received, visits, holdNext() { holdNext = true; } };
 }
 
 test('desktop map and Codex App Servers see the same durable project and conversations', { timeout: 35000 }, async (t) => {
@@ -90,9 +97,9 @@ test('desktop map and Codex App Servers see the same durable project and convers
     port: 0, rootDirectory: root, mode: 'desktop', desktopHome: home,
     workspaceDirectory: cwd, nativeDesktop: true, nativeWriter: writer
   });
-  const api = async (path, body) => {
+  const api = async (path, body, method = 'POST') => {
     const response = await fetch(app.url + '/api/' + path, body ? {
-      method: 'POST', headers: { origin: app.url, 'content-type': 'application/json' }, body: JSON.stringify(body)
+      method, headers: { origin: app.url, 'content-type': 'application/json' }, body: JSON.stringify(body)
     } : {});
     const value = await response.json();
     assert.equal(response.status, 200, JSON.stringify(value));
@@ -152,6 +159,34 @@ test('desktop map and Codex App Servers see the same durable project and convers
   assert.ok((await peer.request('thread/turns/list', { threadId: created.id, itemsView: 'summary' })).data
     .some((item) => item.id === incoming.turnId));
   assert.equal(mock.received.length, 3);
+
+  const configuration = await api('turn?' + new URLSearchParams({ thread: created.id, turn: created.turnId }));
+  assert.equal(configuration.model, 'gpt-5-mini');
+  assert.ok(Array.isArray((await api('models')).models));
+  const secondProject = await api('project/create', { name: '地图创建的空项目', directory: root });
+  assert.ok((await peer.request('project/list', {})).data.some((item) => item.id === secondProject.id));
+  await api('settings', { syncMode: 'browse', map: { cardDragMode: 'card' } }, 'PATCH');
+  const browsing = await api('workspace');
+  assert.equal(browsing.mapSettings.cardDragMode, 'card');
+  assert.equal(browsing.capabilities.create, false);
+  assert.equal(browsing.threads.every((thread) => !thread.canDelete), true);
+  const denied = await fetch(app.url + '/api/delete', {
+    method: 'POST', headers: { origin: app.url, 'content-type': 'application/json' },
+    body: JSON.stringify({ threadId: forked.id })
+  });
+  assert.equal(denied.status, 400);
+  await api('settings', { syncMode: 'sync' }, 'PATCH');
+
+  mock.holdNext();
+  const live = await api('create', { name: '暂停与补充验收', prompt: '等待停止', model: 'gpt-5-mini', effort: 'high' });
+  await until(async () => (await api('workspace')).threads.some((thread) => thread.id === live.id && thread.canControl && thread.activeTurnId === live.turnId), '运行轮次应可控制');
+  await until(() => mock.received.at(-1)?.reasoning?.effort === 'high', '模型请求应使用选择的思考强度');
+  await api('steer', { threadId: live.id, turnId: live.turnId, prompt: '补充给当前原生轮次' });
+  await api('interrupt', { threadId: live.id, turnId: live.turnId });
+  await until(async () => !writer.active(live.id) && (await api('workspace')).threads.find((thread) => thread.id === live.id)?.turns.at(-1)?.status === 'interrupted', '停止应写入原生历史');
+  await api('delete', { threadId: live.id });
+  await until(async () => !(await api('workspace')).threads.some((item) => item.id === live.id), '地图应移除已删除会话');
+  assert.equal((await peer.request('thread/list', { cwd, modelProviders: [] })).data.some((item) => item.id === live.id), false);
 });
 
 test('real App Server creates and forks completed turns against a local model fixture', { timeout: 45000 }, async (t) => {

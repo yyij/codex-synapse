@@ -47,7 +47,8 @@ export function createManager(provider, store) {
     ongoing = result.catch(() => {});
     return result;
   };
-  const modelAvailable = Boolean(provider.capabilities.send && provider.turnState && provider.createManager);
+  const modelAvailable = () => store.read().settings?.syncMode !== 'browse' &&
+    Boolean(provider.capabilities.send && provider.turnState && provider.createManager);
 
   async function settle() {
     const state = read();
@@ -65,7 +66,7 @@ export function createManager(provider, store) {
     });
     return read();
   }
-  const result = (state) => ({ entries: state.entries, usesModel: modelAvailable });
+  const result = (state) => ({ entries: state.entries, usesModel: modelAvailable() });
 
   return {
     view: () => serialize(async () => result(await settle())),
@@ -88,7 +89,7 @@ export function createManager(provider, store) {
           reply: localReply(task, { ...context, text: context.text.replace('整理所选分支的进展与后续工作。', prompt) }, graph, groups),
           model: false, groups
         };
-        if (!modelAvailable || task === 'stats') {
+        if (!modelAvailable() || task === 'stats') {
           await update((stored) => { stored.entries = [...stored.entries, entry].slice(-40); });
           return result(read());
         }
