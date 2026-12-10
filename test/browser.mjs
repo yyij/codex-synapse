@@ -14,19 +14,19 @@ import { verifyCanvasInteraction } from './canvas-interaction.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const output = resolve(root, '.runtime/qa');
 const browsers = [
-  process.env.SYNAPSE_BROWSER,
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   '/usr/bin/google-chrome', '/usr/bin/chromium'
-].filter(Boolean);
+];
 let executable;
-for (const candidate of browsers) {
+for (const candidate of process.env.SYNAPSE_BROWSER ? [process.env.SYNAPSE_BROWSER] : browsers) {
   if (await access(candidate).then(() => true, () => false)) { executable = candidate; break; }
 }
 if (!executable) throw new Error('请通过 SYNAPSE_BROWSER 指定 Chromium 浏览器');
 
-async function until(check, error) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+async function until(check, error, timeout = 7000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
     const value = await check();
     if (value) return value;
     await delay(70);
@@ -42,13 +42,33 @@ const browser = spawn(executable, [
   '--headless=new', '--disable-gpu', '--no-first-run', '--disable-default-apps', '--disable-background-networking',
   '--disable-crash-reporter', '--disable-sync', '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
   '--user-data-dir=' + profile, 'about:blank'
-], { windowsHide: true, stdio: 'ignore', env: { ...process.env, TEMP: profile, TMP: profile, TMPDIR: profile } });
+], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TEMP: profile, TMP: profile, TMPDIR: profile } });
+let startupError;
+let diagnostics = '';
+browser.on('error', (error) => { startupError = error; });
+browser.stderr.setEncoding('utf8');
+browser.stderr.on('data', (chunk) => { diagnostics = (diagnostics + chunk).slice(-4000); });
 let socket;
 let large;
 let largeDirectory;
 try {
-  const port = await until(() => readFile(join(profile, 'DevToolsActivePort'), 'utf8')
-    .then((value) => value.split(/\r?\n/)[0], () => false), 'Chromium 启动失败');
+  let port;
+  try {
+    port = await until(async () => {
+      if (startupError) throw startupError;
+      if (browser.exitCode !== null || browser.signalCode !== null) {
+        throw new Error('进程已退出（' + (browser.exitCode ?? browser.signalCode) + '）');
+      }
+      const info = await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+        return '';
+      });
+      return /^\d+$/.test(info.split(/\r?\n/)[0]) ? info.split(/\r?\n/)[0] : false;
+    }, '25 秒内未收到 DevTools 端口', 25000);
+  } catch (error) {
+    throw new Error('Chromium 启动失败（' + executable + '）\n' + error.message +
+      (diagnostics.trim() ? '\n' + diagnostics.trim() : ''), { cause: error });
+  }
   const targets = await fetch('http://127.0.0.1:' + port + '/json/list').then((response) => response.json());
   socket = new WebSocket(targets.find((target) => target.type === 'page').webSocketDebuggerUrl);
   await once(socket, 'open');
@@ -241,7 +261,7 @@ try {
   await click('[data-sync-mode=browse]');
   await wait('document.querySelector("#new-chat").disabled && document.querySelector("#mode-badge").textContent === "仅浏览"');
   await command('Page.reload');
-  await wait('document.querySelector("#mode-badge").textContent === "仅浏览"');
+  await wait('document.querySelector("#mode-badge")?.textContent === "仅浏览"');
   assert.equal(await evaluate('document.querySelector("#map-page").style.getPropertyValue("--session-size")'), '244px');
   await click('#open-settings');
   assert.equal(await evaluate('document.querySelector("#settings-drag-mode").value'), 'card');

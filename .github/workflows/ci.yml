@@ -28,5 +28,17 @@ jobs:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
       - run: npm test
+      - name: Set up Chrome Headless Shell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $chromeVersion = '160.0.8195.19'
+          $archive = Join-Path $env:RUNNER_TEMP 'chrome-headless-shell-win64.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'synapse-chrome'
+          Invoke-WebRequest "https://storage.googleapis.com/chrome-for-testing-public/$chromeVersion/win64/chrome-headless-shell-win64.zip" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          $executable = Join-Path $destination 'chrome-headless-shell-win64/chrome-headless-shell.exe'
+          if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw 'Chrome Headless Shell executable is missing' }
+          "SYNAPSE_BROWSER=$executable" >> $env:GITHUB_ENV
       - if: runner.os == 'Windows'
         run: npm run test:browser
